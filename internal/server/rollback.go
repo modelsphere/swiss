@@ -16,21 +16,20 @@ import (
 )
 
 type rollbackRequest struct {
-	// ToRevision is the revision whose plan to re-apply.
+	// ToRevision is the history revision whose plan to re-apply. It selects a
+	// successful status.history entry, keyed by helm revision, not by
+	// metadata.generation.
 	ToRevision int `json:"toRevision"`
-	// ExpectRevision is the helm revision the caller last saw. Helm only, and
-	// required there. A rollback runs when something is already wrong, which
-	// is exactly when a second operator is likely to be acting on the same
-	// release -- so it asserts that nothing moved rather than silently
-	// overwriting whatever landed in between.
+	// ExpectRevision is the lock the preview handed back.
+	// Helm requires it: the live helm revision the caller last saw. A rollback
+	// runs when something is already wrong, which is exactly when a second
+	// operator is likely to be acting on the same release.
+	// LLMService: the same field is metadata.generation from the preview's
+	// generation field. Zero asserts nothing. It is not the history revision
+	// and not status.helm.revision. An old client that sends the last-success
+	// helm revision gets 409. Annotation-only writes do not bump generation,
+	// so they are intentionally outside this lock.
 	ExpectRevision int `json:"expectRevision,omitempty"`
-	// ExpectGeneration is metadata.generation of the LLMService the preview
-	// read. LLMService only. Zero asserts nothing. expectRevision is not read
-	// as a generation: an old client that sends only that field loses the
-	// generation lock and no longer false-conflicts against the last success.
-	// Annotation-only changes do not bump metadata.generation, so they are
-	// intentionally outside this lock.
-	ExpectGeneration int64 `json:"expectGeneration,omitempty"`
 	// Note is why the release is going back, in the operator's own words. A
 	// rollback is the operation whose reason is least recoverable from the
 	// diff: the plan says what came back, never what was wrong with what it
@@ -162,8 +161,9 @@ func (s *Server) handleRevisionPlan(w http.ResponseWriter, r *http.Request) {
 // handleRevisionDiff renders what rolling back to a revision would change,
 // against the release as it is now. Optional, like every other diff here, and
 // like every other diff it carries back the concurrency token it saw. Helm
-// returns revision. An LLMService returns metadata.generation; its revision is
-// status.helm, the last success, for display. A rollback asserts that token.
+// returns revision. An LLMService returns metadata.generation as generation;
+// revision is status.helm, the last success, for display. A rollback sends
+// that generation back as expectRevision. toRevision is the history key.
 func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextWithTimeout(r, 5*time.Minute)
 	defer cancel()
@@ -256,10 +256,9 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	llmsvcPath := b != nil && b.Name() == backendLLMSVC
-	// Helm requires the revision the caller was looking at. An LLMService
-	// locks on expectGeneration, and an omitted one asserts nothing -- an old
-	// client that sent only expectRevision must not be read as sending a
-	// generation, and must not be rejected for omitting one.
+	// Helm requires the live helm revision. An LLMService reads the same
+	// field as metadata.generation. Omitting it there asserts nothing and
+	// is not a 400.
 	if !llmsvcPath && req.ExpectRevision == 0 {
 		writeError(w, http.StatusBadRequest,
 			"expectRevision is required: send the revision you were looking at, so a rollback cannot overwrite an apply that landed in between")
@@ -274,12 +273,8 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	// surprise on top of the one being undone.
 	o := applyOpts{
 		Action: "rollback", Note: req.Note,
+		ExpectRevision:       req.ExpectRevision,
 		SkipSchemaValidation: req.ApplyFlags.SkipSchemaValidation,
-	}
-	if llmsvcPath {
-		o.ExpectGeneration = req.ExpectGeneration
-	} else {
-		o.ExpectRevision = req.ExpectRevision
 	}
 	s.applyPlan(ctx, w, p, exec.Upgrade, "", o)
 }

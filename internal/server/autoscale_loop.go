@@ -398,12 +398,9 @@ func (s *Server) scaleTo(ctx context.Context, ns, release, backend string, res a
 	if res.TimedOut != "" {
 		note = fmt.Sprintf("autoscale %s (decision-gen, deferral timed out: %s)", autoscaleChange(res), res.TimedOut)
 	}
-	o := applyOpts{Action: "autoscale", Note: note}
-	if backend == backendLLMSVC {
-		o.ExpectGeneration = lock
-	} else {
-		o.ExpectRevision = int(lock)
-	}
+	// lock is the helm revision, or metadata.generation on an LLMService.
+	// Both ride ExpectRevision.
+	o := applyOpts{Action: "autoscale", Note: note, ExpectRevision: int(lock)}
 	applied, err := s.applyLocked(ctx, p, exec.Upgrade, "", o)
 	// An uninstall that started after Decide stops the tick the same way:
 	// applyLocked refused it under the lock, before anything was applied.

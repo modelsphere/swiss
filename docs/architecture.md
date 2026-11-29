@@ -191,12 +191,12 @@ Site profiles, swissd config and API request bodies are parsed strictly. This ru
 catalog entry ─┐
 site profile  ─┼─► compose ─► Plan ─► diff ─► apply | install ─► helm or LLMService
 form / flags  ─┘             (hash)     ↓
-                                   generation or revision lock
+                                   expectRevision lock
 ```
 
 `applyWith` on the site profile picks the backend for a new install: `helm` (default) or `llmsvc` (LLMService). A release already in the cluster stays on the backend that owns it.
 
-Helm locks on the live helm revision, including a failed attempt. The client sends that number back as `expectRevision`. An LLMService locks on `metadata.generation`: the diff returns it as `generation`, and the client sends it as `expectGeneration`. `status.helm.revision` is the last successful helm release, for display and history, and is not the lock. A failed apply whose `observedGeneration` has caught up can be retried. Pending, Applying, or `observedGeneration` still behind cannot. `forceConflicts` takes fields another manager owns and skips neither check. Annotation-only changes do not bump `metadata.generation`, so they are intentionally unlocked. An old client that sends only `expectRevision` on an LLMService does not lock generation.
+Helm locks on the live helm revision, including a failed attempt, sent back as `expectRevision`. An LLMService uses the same field, and the value is `metadata.generation`: the diff returns that number as `generation`, not as `revision`. `revision` and rollback `toRevision` stay the last successful helm revision, for display and history. `toRevision` selects a `status.history` entry. A failed apply whose `observedGeneration` has caught up can be retried by sending the current generation. Pending, Applying, or `observedGeneration` still behind cannot. `forceConflicts` skips neither check. Annotation-only changes do not bump `metadata.generation`, so they are intentionally unlocked. An old client that sends the last-success helm revision as `expectRevision` on an LLMService gets 409. Omitted `expectRevision` asserts nothing. Server and console changes should land together.
 
 An LLMService swiss wrote carries `swiss.modelsphere.dev/plan-hash`. The live spec is the plan swiss reads:
 
@@ -208,7 +208,7 @@ An LLMService swiss wrote carries `swiss.modelsphere.dev/plan-hash`. The live sp
 | --- | --- |
 | `POST /api/plans` | compose; returns the plan and stores it by hash |
 | `POST /api/diff` | diff a stored plan against the live release |
-| `POST /api/apply` | upgrade, asserting `expectGeneration` (LLMService) or `expectRevision` (helm) when one is supplied |
+| `POST /api/apply` | upgrade, asserting `expectRevision` when supplied (helm revision, or LLMService generation) |
 | `POST /api/install` | create |
 | `DELETE /api/releases/{ns}/{release}` | uninstall |
 | `POST /api/releases/{ns}/{release}/chat` | health check: one real inference request |

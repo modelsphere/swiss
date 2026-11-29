@@ -33,27 +33,30 @@ func watchHelm(s *Server) *helmSpy {
 	return spy
 }
 
-// llmGenerationCase is one row of the LLMService lock. The runner, the
-// baseline and the assertions live below the table.
+// llmGenerationCase is one row of the LLMService lock. expectRevision carries
+// metadata.generation. The runner, the baseline and the assertions live below
+// the table. toRevision 0 means the history revision (helmRev).
 type llmGenerationCase struct {
-	name             string
-	base             llmBaseline
-	expectGeneration int64
-	expectRevision   int
-	sendRevision     bool
-	force            bool
-	rollback         bool
-	want             int
-	err              string
+	name           string
+	base           llmBaseline
+	expectRevision int
+	sendRevision   bool
+	force          bool
+	rollback       bool
+	toRevision     int
+	want           int
+	err            string
 }
 
 func TestLLMGenerationIsTheApplyLock(t *testing.T) {
 	const (
 		moved  = "moved from generation 2 to 3"
 		behind = "observedGeneration 2 is behind generation 3"
+		helm4  = "moved from generation 4 to 3"
+		helm5  = "moved from generation 5 to 3"
 	)
-	pending := "release models/" + llmRelease + " is Pending"
-	applying := "release models/" + llmRelease + " is Applying"
+	pending := "release models/" + llmRelease + " is Pending: wait for the operator to finish"
+	applying := "release models/" + llmRelease + " is Applying: wait for the operator to finish"
 	// A failed helm secret sits beside every row. It must not become the token.
 	secret := &cluster.Release{Name: llmRelease, Namespace: "models", Status: "failed", Revision: 5}
 	failed := llmBaseline{
@@ -61,22 +64,26 @@ func TestLLMGenerationIsTheApplyLock(t *testing.T) {
 		gen: 3, observed: 3, observedSet: true, secret: secret,
 	}
 	for _, c := range []llmGenerationCase{
-		{name: "matching generation allows a failed apply", base: withOp(failed, true), expectGeneration: 3, force: true, want: 200},
-		{name: "stale generation conflicts", base: failed, expectGeneration: 2, want: 409, err: moved},
-		{name: "forceConflicts does not skip a stale generation", base: failed, expectGeneration: 2, force: true, want: 409, err: moved},
-		{name: "observedGeneration behind is in progress", base: behindBaseline(secret), expectGeneration: 3, want: 409, err: behind},
-		{name: "forceConflicts does not skip observedGeneration behind", base: behindBaseline(secret), expectGeneration: 3, force: true, want: 409, err: behind},
-		{name: "phase Pending is in progress", base: phaseBaseline(llmsvc.PhasePending, secret), expectGeneration: 3, force: true, want: 409, err: pending},
-		{name: "phase Applying is in progress", base: phaseBaseline(llmsvc.PhaseApplying, secret), expectGeneration: 3, force: true, want: 409, err: applying},
-		{name: "Applied with observedGeneration caught up is not in progress", base: withOp(phaseBaseline(llmsvc.PhaseApplied, secret), true), expectGeneration: 3, want: 200},
-		// An old client sends only expectRevision. That number is not a generation.
-		{name: "omitted expectGeneration asserts nothing", base: withOp(failed, true), sendRevision: true, expectRevision: 99, want: 200},
-		{name: "expectRevision is not the generation", base: failed, expectGeneration: 2, sendRevision: true, expectRevision: 5, want: 409, err: moved},
-		{name: "rollback matches generation", base: withOp(failed, true), rollback: true, expectGeneration: 3, want: 200},
-		{name: "rollback stale generation", base: failed, rollback: true, expectGeneration: 2, want: 409, err: moved},
-		{name: "rollback shim ignores expectRevision", base: withOp(failed, true), rollback: true, sendRevision: true, expectRevision: 5, want: 200},
-		{name: "rollback while Applying", base: phaseBaseline(llmsvc.PhaseApplying, secret), rollback: true, expectGeneration: 3, want: 409, err: applying},
-		{name: "rollback while observedGeneration is behind", base: behindBaseline(secret), rollback: true, expectGeneration: 3, want: 409, err: behind},
+		{name: "matching generation allows a failed apply", base: withOp(failed, true), sendRevision: true, expectRevision: 3, force: true, want: 200},
+		{name: "stale generation conflicts", base: failed, sendRevision: true, expectRevision: 2, want: 409, err: moved},
+		{name: "forceConflicts does not skip a stale generation", base: failed, sendRevision: true, expectRevision: 2, force: true, want: 409, err: moved},
+		{name: "last-success helm revision conflicts", base: failed, sendRevision: true, expectRevision: 4, want: 409, err: helm4},
+		{name: "helm secret revision conflicts", base: failed, sendRevision: true, expectRevision: 5, want: 409, err: helm5},
+		{name: "observedGeneration behind is in progress", base: behindBaseline(secret), sendRevision: true, expectRevision: 3, want: 409, err: behind},
+		{name: "forceConflicts does not skip observedGeneration behind", base: behindBaseline(secret), sendRevision: true, expectRevision: 3, force: true, want: 409, err: behind},
+		{name: "phase Pending is in progress", base: phaseBaseline(llmsvc.PhasePending, secret), sendRevision: true, expectRevision: 3, force: true, want: 409, err: pending},
+		{name: "phase Applying is in progress", base: phaseBaseline(llmsvc.PhaseApplying, secret), sendRevision: true, expectRevision: 3, force: true, want: 409, err: applying},
+		{name: "omitted expectRevision does not skip Applying", base: phaseBaseline(llmsvc.PhaseApplying, secret), want: 409, err: applying},
+		{name: "Applied with observedGeneration caught up is not in progress", base: withOp(phaseBaseline(llmsvc.PhaseApplied, secret), true), sendRevision: true, expectRevision: 3, want: 200},
+		{name: "omitted expectRevision asserts nothing", base: withOp(failed, true), want: 200},
+		{name: "rollback matches generation", base: withOp(failed, true), rollback: true, sendRevision: true, expectRevision: 3, want: 200},
+		{name: "rollback stale generation", base: failed, rollback: true, sendRevision: true, expectRevision: 2, want: 409, err: moved},
+		{name: "rollback last-success helm revision conflicts", base: failed, rollback: true, sendRevision: true, expectRevision: 4, want: 409, err: helm4},
+		{name: "rollback omitted expectRevision asserts nothing", base: withOp(failed, true), rollback: true, want: 200},
+		{name: "rollback while Applying", base: phaseBaseline(llmsvc.PhaseApplying, secret), rollback: true, sendRevision: true, expectRevision: 3, want: 409, err: applying},
+		{name: "rollback while observedGeneration is behind", base: behindBaseline(secret), rollback: true, sendRevision: true, expectRevision: 3, want: 409, err: behind},
+		// History is keyed by helm revision 4. Sending the generation as toRevision finds no snapshot.
+		{name: "toRevision selects helm history, not generation", base: failed, rollback: true, toRevision: 3, sendRevision: true, expectRevision: 3, want: 404, err: ".v3"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			runLLMGenerationCase(t, c)
@@ -115,8 +122,12 @@ func runLLMGenerationCase(t *testing.T, c llmGenerationCase) {
 	assertCurrentRevision(t, rig, int(c.base.helmRev), c.base.secret)
 
 	code, out := post(t, rig.srv, applyPath(c), applyBody(hash, c))
-	if code != c.want || (c.err != "" && !strings.Contains(errText(out), c.err)) {
-		t.Fatalf("status %d %q, want %d %q", code, errText(out), c.want, c.err)
+	text := errText(out)
+	if code != c.want || (c.err != "" && !strings.Contains(text, c.err)) {
+		t.Fatalf("status %d %q, want %d %q", code, text, c.want, c.err)
+	}
+	if strings.Contains(text, "helm rollback") {
+		t.Fatalf("error tells the operator to helm rollback: %q", text)
 	}
 	if n := spy.calls.Load(); n != 0 {
 		t.Fatalf("helm Release calls %d, want 0", n)
@@ -133,12 +144,13 @@ func applyPath(c llmGenerationCase) string {
 func applyBody(hash string, c llmGenerationCase) map[string]any {
 	body := map[string]any{}
 	if c.rollback {
-		body["toRevision"] = int(c.base.helmRev)
+		to := int(c.base.helmRev)
+		if c.toRevision != 0 {
+			to = c.toRevision
+		}
+		body["toRevision"] = to
 	} else {
 		body["planHash"] = hash
-	}
-	if c.expectGeneration != 0 {
-		body["expectGeneration"] = c.expectGeneration
 	}
 	if c.sendRevision {
 		body["expectRevision"] = c.expectRevision

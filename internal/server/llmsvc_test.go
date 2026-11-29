@@ -817,7 +817,7 @@ func TestLLMUpgradeOfMissingService(t *testing.T) {
 	}
 }
 
-func TestLLMExpectGenerationConflict(t *testing.T) {
+func TestLLMExpectRevisionIsGeneration(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, true, backendLLMSVC)
 	hash := rig.storePlan(t, map[string]any{"release": llmRelease})
 	if code, out := post(t, rig.srv, "/api/install", map[string]any{"planHash": hash}); code != 200 {
@@ -826,21 +826,21 @@ func TestLLMExpectGenerationConflict(t *testing.T) {
 	next := rig.storePlan(t, map[string]any{
 		"release": llmRelease, "overrides": map[string]any{"replicaCount": 2},
 	})
-	code, out := post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectGeneration": 9})
+	code, out := post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectRevision": 9})
 	if code != http.StatusConflict {
 		t.Fatalf("status %d %v", code, out)
 	}
 	want := "release moved from generation 9 to 1 since you looked; re-check it before applying"
-	if errText(out) != want {
+	if errText(out) != want || strings.Contains(errText(out), "helm rollback") {
 		t.Fatalf("got %q", errText(out))
 	}
 	if runs := rig.runs(t); len(runs) != 1 || runs[0].Action != "install" {
 		t.Fatalf("mismatch is not audited: %+v", runs)
 	}
-	// expectRevision alone is the helm lock. On an LLMService it asserts nothing.
-	code, out = post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectRevision": 9})
+	// The dropped field is not a lock. Omitting expectRevision asserts nothing.
+	code, out = post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectGeneration": 9})
 	if code != 200 {
-		t.Fatalf("shim apply %d %v", code, out)
+		t.Fatalf("ignored field %d %v", code, out)
 	}
 }
 
@@ -861,8 +861,8 @@ func TestLLMApplyingIsRefused(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("status %d %v", code, out)
 	}
-	want := "release models/" + llmRelease + " is Applying: wait for it, or `helm rollback` first"
-	if errText(out) != want {
+	want := "release models/" + llmRelease + " is Applying: wait for the operator to finish"
+	if errText(out) != want || strings.Contains(errText(out), "helm rollback") {
 		t.Fatalf("got %q", errText(out))
 	}
 }
@@ -961,7 +961,7 @@ func TestLLMRollback(t *testing.T) {
 	next := rig.storePlan(t, map[string]any{
 		"release": llmRelease, "overrides": map[string]any{"replicaCount": 7},
 	})
-	if code, out := post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectGeneration": asNum(st["generation"])}); code != 200 {
+	if code, out := post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectRevision": asNum(st["generation"])}); code != 200 {
 		t.Fatalf("apply %d %v", code, out)
 	}
 	_, mid := rig.mustGet(t, "models", llmRelease)
@@ -980,13 +980,13 @@ func TestLLMRollback(t *testing.T) {
 	}
 
 	code, out := post(t, rig.srv, "/api/releases/models/"+llmRelease+"/rollback", map[string]any{
-		"toRevision": 1, "expectGeneration": gen + 9, "note": "back",
+		"toRevision": 1, "expectRevision": gen + 9, "note": "back",
 	})
-	if code != http.StatusConflict || !strings.Contains(errText(out), "moved from generation") {
+	if code != http.StatusConflict || !strings.Contains(errText(out), "moved from generation") || strings.Contains(errText(out), "helm rollback") {
 		t.Fatalf("stale rollback %d %v", code, out)
 	}
 	code, out = post(t, rig.srv, "/api/releases/models/"+llmRelease+"/rollback", map[string]any{
-		"toRevision": 1, "expectGeneration": gen, "note": "back",
+		"toRevision": 1, "expectRevision": gen, "note": "back",
 	})
 	if code != 200 {
 		t.Fatalf("rollback %d %v", code, out)

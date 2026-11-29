@@ -200,7 +200,7 @@ func (b llmBackend) Apply(ctx context.Context, p *plan.Plan, mode exec.Mode, o a
 		failed = phase == llmsvc.PhaseFailed
 		// forceConflicts is a field-manager flag. It does not skip the
 		// generation lock or the in-progress refusal.
-		if err := llmConcurrency(ref, cur, obj, o.ExpectGeneration); err != nil {
+		if err := llmConcurrency(ref, cur, obj, int64(o.ExpectRevision)); err != nil {
 			return applyResult{}, err
 		}
 	}
@@ -567,9 +567,9 @@ func fillRevision(row *revision, snap revisionSnap) {
 }
 
 // llmConcurrency is the LLMService apply lock and the in-progress gate.
-// expectGeneration is metadata.generation from the preview. Zero asserts
-// nothing, including when the client sent only expectRevision: that field is
-// the helm lock and is not a generation.
+// expect is int64(expectRevision) and is metadata.generation from the preview.
+// Zero asserts nothing. A last-success helm revision that is not the
+// generation conflicts; helm is not read to supply or repair the token.
 //
 // In progress is independent of the lock. Phase Pending or Applying, or
 // observedGeneration behind generation, is refused. Applied or Failed with
@@ -596,7 +596,7 @@ func llmConcurrency(ref string, u *unstructured.Unstructured, obj *llmsvc.LLMSer
 		observed = obj.Status.ObservedGeneration
 	}
 	if phase == llmsvc.PhasePending || phase == llmsvc.PhaseApplying {
-		return fail(http.StatusConflict, "release %s is %s: wait for it, or `helm rollback` first", ref, phase)
+		return fail(http.StatusConflict, "release %s is %s: wait for the operator to finish", ref, phase)
 	}
 	if gen > 0 && (!hasStatus || observed < gen) {
 		return fail(http.StatusConflict, "release %s is in progress: observedGeneration %d is behind generation %d", ref, observed, gen)

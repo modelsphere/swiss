@@ -28,10 +28,11 @@ type releaseStatus struct {
 	Namespace   string             `json:"namespace"`
 	Exists      bool               `json:"exists"`
 	Revision    int                `json:"revision"`
-	// Generation is metadata.generation of an LLMService, and the apply lock.
-	// Omitted on helm. Annotation-only changes do not bump it, so they are
-	// intentionally outside the lock. Revision stays the last successful helm
-	// revision from status.helm and is not the lock.
+	// Generation is metadata.generation of an LLMService. The client may send
+	// it as expectRevision when a preview omitted generation. Omitted on helm.
+	// Annotation-only changes do not bump it, so they are intentionally
+	// outside the lock. Revision stays the last successful helm revision from
+	// status.helm and is not the lock.
 	Generation int64         `json:"generation,omitempty"`
 	HelmStatus string        `json:"helmStatus,omitempty"`
 	Pods       []cluster.Pod `json:"pods"`
