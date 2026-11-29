@@ -93,7 +93,7 @@ func (s *Server) autoscaleOne(ctx context.Context, ns, release string) bool {
 	if prev, ok := s.autoscaleStateOf(ns, release); ok {
 		st.DeferredSince = prev.DeferredSince
 	}
-	live, lock, err := s.autoscaleLive(ctx, ns, release, b.Name(), p)
+	live, rev, err := s.autoscaleLive(ctx, ns, release, b.Name(), p)
 	if err != nil {
 		s.log.WarnContext(ctx, "autoscale", "release", release, "err", err)
 		st.Outcome = outcomeError
@@ -146,7 +146,7 @@ func (s *Server) autoscaleOne(ctx context.Context, ns, release string) bool {
 		s.log.InfoContext(ctx, "autoscale deferral timed out", "release", release, "hold", res.TimedOut,
 			"deferredSince", *st.DeferredSince, "deferTimeout", timeout, "change", autoscaleChange(res))
 	}
-	if _, scaleErr := s.scaleTo(ctx, ns, release, b.Name(), res, lock); scaleErr != nil {
+	if _, scaleErr := s.scaleTo(ctx, ns, release, res, rev); scaleErr != nil {
 		if errors.Is(scaleErr, errAutoscaleInactive) {
 			s.dropAutoscale(autoscaleKey(ns, release))
 			return false
@@ -201,7 +201,7 @@ func (s *Server) queryDecision(ctx context.Context, ns, serviceID string) (*auto
 	return autoscale.Query(ctx, s.decisionHTTP, base, prof.Scaler.ServerHeaders, ns, serviceID)
 }
 
-func (s *Server) autoscaleLive(ctx context.Context, ns, release, backend string, p *plan.Plan) (autoscale.Live, int64, error) {
+func (s *Server) autoscaleLive(ctx context.Context, ns, release, backend string, p *plan.Plan) (autoscale.Live, int, error) {
 	live := autoscale.Live{Backend: backend, PD: disaggregated(p), PlanReplicaCount: planReplicaCount(p), Engines: planEngines(p)}
 	if data, err := s.probe.ConfigMap(ctx, planRef(ns, release)); err != nil && !apierrors.IsNotFound(err) {
 		return live, 0, err
@@ -219,7 +219,7 @@ func (s *Server) autoscaleLive(ctx context.Context, ns, release, backend string,
 		s.unlockApply(ns, release)
 	}
 
-	var rev int64
+	rev := 0
 	switch backend {
 	case backendHelm:
 		st, err := exec.Lookup(ctx, s.probe, ns, release)
@@ -227,7 +227,7 @@ func (s *Server) autoscaleLive(ctx context.Context, ns, release, backend string,
 			return live, 0, err
 		}
 		live.HelmStatus = st.Status
-		rev = int64(st.Revision)
+		rev = st.Revision
 	case backendLLMSVC:
 		if s.llms == nil {
 			return live, 0, fmt.Errorf("no LLMService client")
@@ -240,10 +240,9 @@ func (s *Server) autoscaleLive(ctx context.Context, ns, release, backend string,
 		if err != nil {
 			return live, 0, err
 		}
-		// The lock is metadata.generation. status.helm is the last success
-		// and is not read from a helm secret.
 		live.LLMGeneration = u.GetGeneration()
-		rev = u.GetGeneration()
+		// metadata.generation is the llmsvc apply lock.
+		rev = int(u.GetGeneration())
 		if obj.Status != nil {
 			live.LLMPhase = obj.Status.Phase
 			live.LLMObservedGeneration = obj.Status.ObservedGeneration
@@ -360,7 +359,7 @@ func autoscaleChange(res autoscale.Result) string {
 	return change
 }
 
-func (s *Server) scaleTo(ctx context.Context, ns, release, backend string, res autoscale.Result, lock int64) (int, error) {
+func (s *Server) scaleTo(ctx context.Context, ns, release string, res autoscale.Result, expectRev int) (int, error) {
 	if s.store == nil {
 		return 0, fmt.Errorf("no database: autoscale needs a stored plan")
 	}
@@ -398,10 +397,11 @@ func (s *Server) scaleTo(ctx context.Context, ns, release, backend string, res a
 	if res.TimedOut != "" {
 		note = fmt.Sprintf("autoscale %s (decision-gen, deferral timed out: %s)", autoscaleChange(res), res.TimedOut)
 	}
-	// lock is the helm revision, or metadata.generation on an LLMService.
-	// Both ride ExpectRevision.
-	o := applyOpts{Action: "autoscale", Note: note, ExpectRevision: int(lock)}
-	applied, err := s.applyLocked(ctx, p, exec.Upgrade, "", o)
+	applied, err := s.applyLocked(ctx, p, exec.Upgrade, "", applyOpts{
+		ExpectRevision: expectRev,
+		Action:         "autoscale",
+		Note:           note,
+	})
 	// An uninstall that started after Decide stops the tick the same way:
 	// applyLocked refused it under the lock, before anything was applied.
 	if errors.Is(err, errUninstalling) {

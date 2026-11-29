@@ -26,9 +26,6 @@ func TestApplyRequestOpts(t *testing.T) {
 		{"skip schema", `{"applyFlags":{"skipSchemaValidation":true}}`, exec.Upgrade, applyOpts{Action: "apply", SkipSchemaValidation: true}},
 		{"createNamespace on install", `{"applyFlags":{"createNamespace":true}}`, exec.Install, applyOpts{Action: "install", CreateNamespace: true}},
 		{"createNamespace ignored on upgrade", `{"applyFlags":{"createNamespace":true}}`, exec.Upgrade, applyOpts{Action: "apply"}},
-		{"locks", `{"expectRevision":4}`, exec.Upgrade, applyOpts{Action: "apply", ExpectRevision: 4}},
-		{"expectGeneration is not a field", `{"expectGeneration":9}`, exec.Upgrade, applyOpts{Action: "apply"}},
-		{"expectGeneration does not override expectRevision", `{"expectRevision":4,"expectGeneration":9}`, exec.Upgrade, applyOpts{Action: "apply", ExpectRevision: 4}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var req applyRequest

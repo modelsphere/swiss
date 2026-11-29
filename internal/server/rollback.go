@@ -17,19 +17,15 @@ import (
 
 type rollbackRequest struct {
 	// ToRevision is the history revision whose plan to re-apply. It selects a
-	// successful status.history entry, keyed by helm revision, not by
-	// metadata.generation.
+	// status.history entry, keyed by helm revision, not by metadata.generation.
 	ToRevision int `json:"toRevision"`
-	// ExpectRevision is the lock the preview handed back.
-	// Helm requires it: the live helm revision the caller last saw. A rollback
+	// ExpectRevision is the lock the preview handed back (required). A rollback
 	// runs when something is already wrong, which is exactly when a second
-	// operator is likely to be acting on the same release.
-	// LLMService: the same field is metadata.generation from the preview's
-	// generation field. Zero asserts nothing. It is not the history revision
-	// and not status.helm.revision. An old client that sends the last-success
-	// helm revision gets 409. Annotation-only writes do not bump generation,
-	// so they are intentionally outside this lock.
-	ExpectRevision int `json:"expectRevision,omitempty"`
+	// operator is likely to be acting on the same release -- so it asserts that
+	// nothing moved rather than silently overwriting whatever landed in between.
+	// Helm compares it to the live helm revision; LLMService compares it to
+	// metadata.generation (returned by the preview as generation).
+	ExpectRevision int `json:"expectRevision"`
 	// Note is why the release is going back, in the operator's own words. A
 	// rollback is the operation whose reason is least recoverable from the
 	// diff: the plan says what came back, never what was wrong with what it
@@ -142,15 +138,24 @@ func (s *Server) handleRevisionPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "revision must be a number")
 		return
 	}
-	// The live revision has no archive: its plan is the one beside the release,
-	// and it is archived only when the next apply overwrites it.
-	if st, err := exec.Lookup(ctx, s.probe, ns, release); err == nil && st.Exists && st.Revision == rev {
-		if p, err := s.currentPlan(ctx, ns, release); err == nil {
-			writeJSON(w, http.StatusOK, p)
-			return
+	b, err := s.readBackend(ctx, ns, release)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	// The live helm revision has no archive: its plan is the one beside the
+	// release, and it is archived only when the next apply overwrites it.
+	// On llmsvc every successful revision is archived in status.history; reading
+	// the live spec here would return an unapplied or edited spec.
+	if b.Name() != backendLLMSVC {
+		if st, err := exec.Lookup(ctx, s.probe, ns, release); err == nil && st.Exists && st.Revision == rev {
+			if p, err := b.Current(ctx, ns, release); err == nil {
+				writeJSON(w, http.StatusOK, p)
+				return
+			}
 		}
 	}
-	p, err := s.archivedPlan(ctx, ns, release, rev)
+	p, err := b.Archived(ctx, ns, release, rev)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -250,16 +255,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	b, _, err := s.backendFor(ctx, ns, release)
-	if err != nil {
-		writeStatus(w, err, http.StatusBadGateway)
-		return
-	}
-	llmsvcPath := b != nil && b.Name() == backendLLMSVC
-	// Helm requires the live helm revision. An LLMService reads the same
-	// field as metadata.generation. Omitting it there asserts nothing and
-	// is not a 400.
-	if !llmsvcPath && req.ExpectRevision == 0 {
+	if req.ExpectRevision == 0 {
 		writeError(w, http.StatusBadRequest,
 			"expectRevision is required: send the revision you were looking at, so a rollback cannot overwrite an apply that landed in between")
 		return
@@ -271,12 +267,10 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	// No force here: a rollback restores a plan that was applied cleanly once,
 	// and taking fields from another manager during one would be a second
 	// surprise on top of the one being undone.
-	o := applyOpts{
-		Action: "rollback", Note: req.Note,
-		ExpectRevision:       req.ExpectRevision,
+	s.applyPlan(ctx, w, p, exec.Upgrade, "", applyOpts{
+		ExpectRevision: req.ExpectRevision, Action: "rollback", Note: req.Note,
 		SkipSchemaValidation: req.ApplyFlags.SkipSchemaValidation,
-	}
-	s.applyPlan(ctx, w, p, exec.Upgrade, "", o)
+	})
 }
 
 // archivedPlan reads the workspace that produced a revision, and checks it

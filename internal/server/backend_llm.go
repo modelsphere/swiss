@@ -63,8 +63,6 @@ func (b llmBackend) Revisions(ctx context.Context, ns, release string) ([]revisi
 	if obj.Status != nil {
 		history = obj.Status.History
 		if obj.Status.Helm != nil {
-			// Last success the operator recorded. A helm secret is not the
-			// current marker and is not the apply lock.
 			helmRev = obj.Status.Helm.Revision
 		}
 	}
@@ -75,7 +73,7 @@ func (b llmBackend) Revisions(ctx context.Context, ns, release string) ([]revisi
 		row := revision{
 			Revision: int(h.Revision),
 			PlanHash: h.Hash,
-			Current:  helmRev != 0 && h.Revision == helmRev,
+			Current:  h.Revision == helmRev,
 		}
 		if h.ControllerRevision != "" {
 			crs, err := b.s.llms.ControllerRevisions(ctx, ns, []string{h.ControllerRevision})
@@ -102,7 +100,7 @@ func (b llmBackend) Revisions(ctx context.Context, ns, release string) ([]revisi
 		if seen[n] {
 			continue
 		}
-		row := revision{Revision: n, Current: helmRev != 0 && int64(n) == helmRev}
+		row := revision{Revision: n, Current: int64(n) == helmRev}
 		if data, err := b.s.probe.Secret(ctx, archiveRef(ns, release, n)); err == nil {
 			if sum, err := parsePlanSummary([]byte(data[plan.MetaFile])); err == nil {
 				row.Model, row.Version, row.Variant = sum.Model, sum.Version, sum.Variant
@@ -274,13 +272,11 @@ func (b llmBackend) Apply(ctx context.Context, p *plan.Plan, mode exec.Mode, o a
 		}
 	}
 
-	// A write that changes only annotations leaves metadata.generation alone,
-	// so the generation lock does not cover it. That is intentional: there is
-	// no second token for an annotation-only change. A failed release's status
-	// is already "observed" -- the last attempt's. Turning skip-schema-validation
-	// on for a release its schema refused is exactly that write. The operator
-	// marks it Applying before it tries again, so wait for a status written
-	// after ours.
+	// A write that changes only annotations leaves the generation alone, so a
+	// failed release's status is already "observed" -- the last attempt's.
+	// Turning skip-schema-validation on for a release its schema refused is
+	// exactly that write. The operator marks it Applying before it tries
+	// again, so wait for a status written after ours.
 	after := ""
 	if failed && wrote.GetGeneration() == cur.GetGeneration() && wrote.GetResourceVersion() != cur.GetResourceVersion() {
 		after = wrote.GetResourceVersion()
@@ -566,19 +562,10 @@ func fillRevision(row *revision, snap revisionSnap) {
 	}
 }
 
-// llmConcurrency is the LLMService apply lock and the in-progress gate.
-// expect is int64(expectRevision) and is metadata.generation from the preview.
-// Zero asserts nothing. A last-success helm revision that is not the
-// generation conflicts; helm is not read to supply or repair the token.
-//
-// In progress is independent of the lock. Phase Pending or Applying, or
-// observedGeneration behind generation, is refused. Applied or Failed with
-// observedGeneration caught up is not in progress, even when status.helm
-// still names the last success. forceConflicts does not reach this function
-// as a way to skip it.
-//
+// llmConcurrency enforces the LLMService generation lock and refuses applies
+// while the operator has not caught up. Zero expect asserts nothing.
 // Annotation-only writes do not bump metadata.generation, so they are
-// intentionally outside the lock.
+// intentionally outside this lock.
 func llmConcurrency(ref string, u *unstructured.Unstructured, obj *llmsvc.LLMService, expect int64) error {
 	if u == nil {
 		return fail(http.StatusConflict, "no release %s: use `swiss install` to create it", ref)

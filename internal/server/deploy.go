@@ -100,12 +100,10 @@ type applyRequest struct {
 	// ExpectRevision is the lock the diff handed back. Zero asserts nothing,
 	// which is what an apply that skipped the diff sends.
 	//
-	// Helm: the live helm revision, including a failed latest attempt.
-	// LLMService: metadata.generation, from the preview's generation field.
-	// The preview's revision stays status.helm, the last success, and is not
-	// this lock. An old client that sends that last-success number here gets
-	// 409. Annotation-only writes do not bump metadata.generation, so they
-	// are intentionally unlocked. Server and console changes land together.
+	// Helm compares it against the live helm revision; LLMService compares it
+	// against metadata.generation (returned by the preview as generation).
+	// Annotation-only writes do not bump metadata.generation, so they are
+	// intentionally outside this lock.
 	ExpectRevision int `json:"expectRevision,omitempty"`
 	// Note is why this is being applied, in the operator's own words. Optional,
 	// recorded in the audit log and beside the release, and read by nothing --
@@ -844,11 +842,9 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 }
 
 // previewLock is the concurrency token a diff hands back.
-// Helm: revision from the helm release. No generation. The client sends
-// revision back as expectRevision.
-// LLMService: generation is metadata.generation. The client sends that number
-// back as expectRevision. revision is status.helm.revision, the last success,
-// for display, and is not the lock. Helm is not read.
+// Helm: revision from the helm release. No generation.
+// LLMService: generation is metadata.generation, sent back as expectRevision;
+// revision stays status.helm.revision for display and is not the lock.
 type previewLock struct {
 	Revision   int
 	Exists     bool

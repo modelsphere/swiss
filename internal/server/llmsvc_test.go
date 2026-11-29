@@ -837,10 +837,10 @@ func TestLLMExpectRevisionIsGeneration(t *testing.T) {
 	if runs := rig.runs(t); len(runs) != 1 || runs[0].Action != "install" {
 		t.Fatalf("mismatch is not audited: %+v", runs)
 	}
-	// The dropped field is not a lock. Omitting expectRevision asserts nothing.
-	code, out = post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectGeneration": 9})
+	// Omitting expectRevision asserts nothing.
+	code, out = post(t, rig.srv, "/api/apply", map[string]any{"planHash": next})
 	if code != 200 {
-		t.Fatalf("ignored field %d %v", code, out)
+		t.Fatalf("omitted expectRevision %d %v", code, out)
 	}
 }
 

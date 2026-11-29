@@ -28,11 +28,9 @@ type releaseStatus struct {
 	Namespace   string             `json:"namespace"`
 	Exists      bool               `json:"exists"`
 	Revision    int                `json:"revision"`
-	// Generation is metadata.generation of an LLMService. The client may send
-	// it as expectRevision when a preview omitted generation. Omitted on helm.
-	// Annotation-only changes do not bump it, so they are intentionally
-	// outside the lock. Revision stays the last successful helm revision from
-	// status.helm and is not the lock.
+	// Generation is metadata.generation of an LLMService, sent back as
+	// expectRevision if needed. Omitted on helm. Revision stays status.helm.revision
+	// for display and is not the lock.
 	Generation int64         `json:"generation,omitempty"`
 	HelmStatus string        `json:"helmStatus,omitempty"`
 	Pods       []cluster.Pod `json:"pods"`
@@ -124,9 +122,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, berr.Error())
 		return
 	}
-	// An LLMService reports status.helm and metadata.generation off the object.
-	// Reading the helm secret here used to override the revision the client
-	// treated as the lock. Helm releases still come from the release record.
+	// An LLMService reports status.helm and metadata.generation off the object,
+	// so skip the helm release lookup on that backend.
 	var rel *cluster.Release
 	if b == nil || b.Name() != backendLLMSVC {
 		var err error

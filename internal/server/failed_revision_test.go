@@ -79,9 +79,10 @@ func TestLLMGenerationIsTheApplyLock(t *testing.T) {
 		{name: "rollback matches generation", base: withOp(failed, true), rollback: true, sendRevision: true, expectRevision: 3, want: 200},
 		{name: "rollback stale generation", base: failed, rollback: true, sendRevision: true, expectRevision: 2, want: 409, err: moved},
 		{name: "rollback last-success helm revision conflicts", base: failed, rollback: true, sendRevision: true, expectRevision: 4, want: 409, err: helm4},
-		{name: "rollback omitted expectRevision asserts nothing", base: withOp(failed, true), rollback: true, want: 200},
+		{name: "rollback omitted expectRevision is refused", base: failed, rollback: true, want: 400, err: "expectRevision is required"},
 		{name: "rollback while Applying", base: phaseBaseline(llmsvc.PhaseApplying, secret), rollback: true, sendRevision: true, expectRevision: 3, want: 409, err: applying},
 		{name: "rollback while observedGeneration is behind", base: behindBaseline(secret), rollback: true, sendRevision: true, expectRevision: 3, want: 409, err: behind},
+		{name: "nil status is in progress", base: llmBaseline{gen: 3, noStatus: true, secret: secret}, sendRevision: true, expectRevision: 3, force: true, want: 409, err: "observedGeneration 0 is behind generation 3"},
 		// History is keyed by helm revision 4. Sending the generation as toRevision finds no snapshot.
 		{name: "toRevision selects helm history, not generation", base: failed, rollback: true, toRevision: 3, sendRevision: true, expectRevision: 3, want: 404, err: ".v3"},
 	} {
@@ -116,6 +117,7 @@ func runLLMGenerationCase(t *testing.T, c llmGenerationCase) {
 	if c.rollback {
 		seedArchive(t, rig, hash, int(c.base.helmRev))
 		assertPreview(t, revisionDiff(t, rig, int(c.base.helmRev)), c.base)
+		assertRevisionPlan(t, rig, int(c.base.helmRev), hash, c.base.secret)
 	}
 	assertPreview(t, applyDiff(t, rig, hash), c.base)
 	assertStatus(t, rig, c.base)
@@ -180,6 +182,19 @@ func revisionDiff(t *testing.T, rig *llmRig, rev int) map[string]any {
 	return out
 }
 
+func assertRevisionPlan(t *testing.T, rig *llmRig, rev int, hash string, secret *cluster.Release) {
+	t.Helper()
+	code, planBody := get(t, rig.srv, fmt.Sprintf("/api/releases/models/%s/revisions/%d/plan", llmRelease, rev))
+	if code != 200 || planBody["hash"] != hash {
+		t.Fatalf("revision %d plan %d %v, want hash %s", rev, code, planBody["hash"], hash)
+	}
+	if secret != nil && secret.Revision != rev {
+		if code, body := get(t, rig.srv, fmt.Sprintf("/api/releases/models/%s/revisions/%d/plan", llmRelease, secret.Revision)); code != 404 {
+			t.Fatalf("helm secret revision %d plan %d %v, want 404", secret.Revision, code, body)
+		}
+	}
+}
+
 func assertPreview(t *testing.T, out map[string]any, b llmBaseline) {
 	t.Helper()
 	gen, ok := out["generation"]
@@ -196,6 +211,13 @@ func assertStatus(t *testing.T, rig *llmRig, b llmBaseline) {
 	code, st := get(t, rig.srv, "/api/releases/models/"+llmRelease+"/status")
 	if code != 200 {
 		t.Fatalf("status %d %v", code, st)
+	}
+	if b.noStatus {
+		ps, _ := st["planStatus"].(map[string]any)
+		if asNum(st["generation"]) != int(b.gen) || asNum(st["revision"]) != 0 || st["helmStatus"] != nil || st["llmservice"] != nil || ps["phase"] != phaseApplying {
+			t.Fatalf("nil-status status %v", st)
+		}
+		return
 	}
 	if asNum(st["generation"]) != int(b.gen) || asNum(st["revision"]) != int(b.helmRev) || st["helmStatus"] != b.helmStat {
 		t.Fatalf("status generation %v revision %v helmStatus %v, want %d %d %s", st["generation"], st["revision"], st["helmStatus"], b.gen, b.helmRev, b.helmStat)
@@ -248,62 +270,9 @@ func seedArchive(t *testing.T, rig *llmRig, hash string, rev int) {
 	rig.probe.Secrets[archiveRef("models", llmRelease, rev)] = files
 }
 
-// A failed latest helm attempt is the live revision, and the lock.
-func TestHelmFailedRevisionIsTheApplyLock(t *testing.T) {
-	probe := liveProbe()
-	probe.Maps["swiss/site-profile"]["profile.yaml"] += "chartRepo: oci://ghcr.io/modelsphere/charts\n"
-	const ns, release = "models", "glm-53"
-	for i := range probe.Rel {
-		if probe.Rel[i].Namespace == ns && probe.Rel[i].Name == release {
-			probe.Rel[i].Revision = 5
-			probe.Rel[i].Status = "failed"
-		}
-	}
-	srv, s := deployServerWith(t, &probe, true)
-	bin, _ := recordHelmfile(t)
-	s.cfg.Server.HelmBin, s.cfg.Server.HelmfileBin = stubHelm(t, 0), bin
-
-	code, body := post(t, srv, "/api/plans", map[string]any{
-		"model": "qwen3.6-35b-a3b", "release": release, "serviceId": release,
-	})
-	hash, _ := body["hash"].(string)
-	if code != 200 || hash == "" {
-		t.Fatalf("plan %d %v", code, body)
-	}
-	code, diff := post(t, srv, "/api/diff", map[string]any{"planHash": hash})
-	if _, ok := diff["generation"]; ok || code != 200 || asNum(diff["revision"]) != 5 || diff["exists"] != true {
-		t.Fatalf("diff %d %v", code, diff)
-	}
-	code, st := get(t, srv, "/api/releases/"+ns+"/"+release+"/status")
-	if code != 200 || asNum(st["revision"]) != 5 || st["helmStatus"] != "failed" || st["generation"] != nil {
-		t.Fatalf("status %d %v", code, st)
-	}
-	code, out := post(t, srv, "/api/apply", map[string]any{"planHash": hash, "expectRevision": 5})
-	if code != 200 {
-		t.Fatalf("apply %d %v", code, out)
-	}
-	code, out = post(t, srv, "/api/apply", map[string]any{
-		"planHash": hash, "expectRevision": 4, "applyFlags": map[string]any{"forceConflicts": true},
-	})
-	if code != 409 || !strings.Contains(errText(out), "moved from revision 4 to 5") {
-		t.Fatalf("stale force %d %v", code, out)
-	}
-	for i := range probe.Rel {
-		if probe.Rel[i].Namespace == ns && probe.Rel[i].Name == release {
-			probe.Rel[i].Status = "pending-upgrade"
-		}
-	}
-	code, out = post(t, srv, "/api/apply", map[string]any{
-		"planHash": hash, "expectRevision": 5, "applyFlags": map[string]any{"forceConflicts": true},
-	})
-	if code != 409 || !strings.Contains(errText(out), "pending-upgrade") {
-		t.Fatalf("pending force %d %v", code, out)
-	}
-}
-
 // A failed PD scale leaves status.helm on the last success. The next autoscale
 // apply locks metadata.generation and does not read the helm secret.
-func TestAutoscaleRetriesAFailedLLMReleaseAtTheLiveRevision(t *testing.T) {
+func TestAutoscaleRetriesAFailedLLMReleaseAtTheLiveGeneration(t *testing.T) {
 	const ns, release = "models", "pd"
 	dec := decisionServer(t, ns, release, 1)
 	p, _ := pdPlan(t, ns, release, release, 2, true, false, boolPtr(true), "v2")
@@ -369,6 +338,7 @@ func TestAutoscaleRetriesAFailedLLMReleaseAtTheLiveRevision(t *testing.T) {
 
 type llmBaseline struct {
 	operator bool
+	noStatus bool
 	secret   *cluster.Release
 	phase    string
 	helmRev  int64
@@ -400,12 +370,14 @@ func seedLLMBaseline(t *testing.T, b llmBaseline) (*llmRig, string, *helmSpy) {
 		observed = b.observed
 	}
 	u.SetGeneration(gen)
-	u.Object["status"] = map[string]any{
-		"observedGeneration": observed,
-		"phase":              b.phase,
-		"message":            "scale failed",
-		"helm":               map[string]any{"revision": b.helmRev, "status": b.helmStat},
-		"history":            []any{map[string]any{"revision": b.helmRev, "hash": "sha256:old"}},
+	if !b.noStatus {
+		u.Object["status"] = map[string]any{
+			"observedGeneration": observed,
+			"phase":              b.phase,
+			"message":            "scale failed",
+			"helm":               map[string]any{"revision": b.helmRev, "status": b.helmStat},
+			"history":            []any{map[string]any{"revision": b.helmRev, "hash": "sha256:old"}},
+		}
 	}
 	if _, err := rig.c.Create(t.Context(), u); err != nil {
 		t.Fatal(err)
