@@ -37,7 +37,11 @@ type backend interface {
 
 // applyOpts is what an apply, install, or rollback asks of either backend.
 type applyOpts struct {
-	ExpectRevision       int
+	// ExpectRevision is the helm lock. The LLMService path does not read it.
+	ExpectRevision int
+	// ExpectGeneration is the LLMService lock: metadata.generation from the
+	// preview. Zero asserts nothing. The helm path does not read it.
+	ExpectGeneration     int64
 	Action               string
 	Note                 string
 	ForceConflicts       bool

@@ -157,7 +157,7 @@ func applyCmd(mode exec.Mode) *cobra.Command {
 		},
 	}
 	d.bind(c)
-	c.Flags().IntVar(&d.revision, "expect-revision", 0, "refuse if the live release is not at this revision")
+	c.Flags().IntVar(&d.revision, "expect-revision", 0, "refuse if the live helm release is not at this revision")
 	if mode == Install {
 		c.Flags().BoolVar(&d.createNamespace, "create-namespace", false,
 			"compose helmfile's createNamespace into the plan, so helm creates the namespace")

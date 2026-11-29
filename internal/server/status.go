@@ -28,11 +28,16 @@ type releaseStatus struct {
 	Namespace   string             `json:"namespace"`
 	Exists      bool               `json:"exists"`
 	Revision    int                `json:"revision"`
-	HelmStatus  string             `json:"helmStatus,omitempty"`
-	Pods        []cluster.Pod      `json:"pods"`
-	Ready       int                `json:"ready"`
-	Total       int                `json:"total"`
-	Route       string             `json:"route,omitempty"`
+	// Generation is metadata.generation of an LLMService, and the apply lock.
+	// Omitted on helm. Annotation-only changes do not bump it, so they are
+	// intentionally outside the lock. Revision stays the last successful helm
+	// revision from status.helm and is not the lock.
+	Generation int64         `json:"generation,omitempty"`
+	HelmStatus string        `json:"helmStatus,omitempty"`
+	Pods       []cluster.Pod `json:"pods"`
+	Ready      int           `json:"ready"`
+	Total      int           `json:"total"`
+	Route      string        `json:"route,omitempty"`
 	// URL is that route on the site's gateway, when the profile names one.
 	URL string `json:"url,omitempty"`
 	// Model is what the engine advertises, so a caller can name it in a request.
@@ -113,16 +118,22 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	ns, release := r.PathValue("namespace"), r.PathValue("release")
-	rel, err := s.releaseRecord(ctx, ns, release)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-
 	b, cleanup, berr := s.backendFor(ctx, ns, release)
 	if berr != nil {
 		writeError(w, http.StatusBadGateway, berr.Error())
 		return
+	}
+	// An LLMService reports status.helm and metadata.generation off the object.
+	// Reading the helm secret here used to override the revision the client
+	// treated as the lock. Helm releases still come from the release record.
+	var rel *cluster.Release
+	if b == nil || b.Name() != backendLLMSVC {
+		var err error
+		rel, err = s.releaseRecord(ctx, ns, release)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
 	}
 
 	out := releaseStatus{Release: release, Namespace: ns}
@@ -147,25 +158,18 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		out.UID = string(u.GetUID())
 		out.ManagedBy = llmsvc.CanaryOwnership(u)
 		out.AssignedTo = llmsvc.CanaryAssigned(u)
+		out.Exists = true
+		out.Generation = u.GetGeneration()
 		var obj *llmsvc.LLMService
 		if decoded, err := llmsvc.FromUnstructured(u); err == nil {
 			obj = decoded
-			out.Exists = true
-			helmRev, helmStatus := 0, ""
 			if obj.Status != nil {
 				out.Service = llmStatusFrom(obj.Status)
 				if obj.Status.Helm != nil {
-					helmRev = int(obj.Status.Helm.Revision)
-					helmStatus = obj.Status.Helm.Status
+					out.Revision = int(obj.Status.Helm.Revision)
+					out.HelmStatus = obj.Status.Helm.Status
 				}
 			}
-			live := liveHelm(releaseState(rel), helmRev, helmStatus)
-			if live.Exists {
-				out.Revision = live.Revision
-				out.HelmStatus = live.Status
-			}
-		} else {
-			out.Exists = true
 		}
 		if llmDeleting(u, obj) {
 			out.Exists = true

@@ -18,11 +18,19 @@ import (
 type rollbackRequest struct {
 	// ToRevision is the revision whose plan to re-apply.
 	ToRevision int `json:"toRevision"`
-	// ExpectRevision is what the caller last saw live. A rollback runs when
-	// something is already wrong, which is exactly when a second operator is
-	// likely to be acting on the same release -- so it asserts that nothing
-	// moved rather than silently overwriting whatever landed in between.
-	ExpectRevision int `json:"expectRevision"`
+	// ExpectRevision is the helm revision the caller last saw. Helm only, and
+	// required there. A rollback runs when something is already wrong, which
+	// is exactly when a second operator is likely to be acting on the same
+	// release -- so it asserts that nothing moved rather than silently
+	// overwriting whatever landed in between.
+	ExpectRevision int `json:"expectRevision,omitempty"`
+	// ExpectGeneration is metadata.generation of the LLMService the preview
+	// read. LLMService only. Zero asserts nothing. expectRevision is not read
+	// as a generation: an old client that sends only that field loses the
+	// generation lock and no longer false-conflicts against the last success.
+	// Annotation-only changes do not bump metadata.generation, so they are
+	// intentionally outside this lock.
+	ExpectGeneration int64 `json:"expectGeneration,omitempty"`
 	// Note is why the release is going back, in the operator's own words. A
 	// rollback is the operation whose reason is least recoverable from the
 	// diff: the plan says what came back, never what was wrong with what it
@@ -152,9 +160,10 @@ func (s *Server) handleRevisionPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRevisionDiff renders what rolling back to a revision would change,
-// against the release as it is now. Optional, like every other diff here -- and
-// like every other diff it carries back the live revision it saw, which is what
-// a rollback then asserts has not moved.
+// against the release as it is now. Optional, like every other diff here, and
+// like every other diff it carries back the concurrency token it saw. Helm
+// returns revision. An LLMService returns metadata.generation; its revision is
+// status.helm, the last success, for display. A rollback asserts that token.
 func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextWithTimeout(r, 5*time.Minute)
 	defer cancel()
@@ -178,7 +187,7 @@ func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	st, err := s.liveRevision(ctx, ns, release)
+	lock, err := s.previewLock(ctx, ns, release)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -196,15 +205,16 @@ func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"planHash":   p.Hash,
 		"toRevision": rev,
 		"changed":    res.Changed,
 		"output":     res.Output,
-		// Carry these back so the rollback can assert nothing moved in between.
-		"revision": st.Revision,
-		"exists":   st.Exists,
-	})
+	}
+	for k, v := range lock.fields() {
+		body[k] = v
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleRollback re-applies an archived plan as a new revision.
@@ -240,7 +250,17 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	if req.ExpectRevision == 0 {
+	b, _, err := s.backendFor(ctx, ns, release)
+	if err != nil {
+		writeStatus(w, err, http.StatusBadGateway)
+		return
+	}
+	llmsvcPath := b != nil && b.Name() == backendLLMSVC
+	// Helm requires the revision the caller was looking at. An LLMService
+	// locks on expectGeneration, and an omitted one asserts nothing -- an old
+	// client that sent only expectRevision must not be read as sending a
+	// generation, and must not be rejected for omitting one.
+	if !llmsvcPath && req.ExpectRevision == 0 {
 		writeError(w, http.StatusBadRequest,
 			"expectRevision is required: send the revision you were looking at, so a rollback cannot overwrite an apply that landed in between")
 		return
@@ -252,10 +272,16 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	// No force here: a rollback restores a plan that was applied cleanly once,
 	// and taking fields from another manager during one would be a second
 	// surprise on top of the one being undone.
-	s.applyPlan(ctx, w, p, exec.Upgrade, "", applyOpts{
-		ExpectRevision: req.ExpectRevision, Action: "rollback", Note: req.Note,
+	o := applyOpts{
+		Action: "rollback", Note: req.Note,
 		SkipSchemaValidation: req.ApplyFlags.SkipSchemaValidation,
-	})
+	}
+	if llmsvcPath {
+		o.ExpectGeneration = req.ExpectGeneration
+	} else {
+		o.ExpectRevision = req.ExpectRevision
+	}
+	s.applyPlan(ctx, w, p, exec.Upgrade, "", o)
 }
 
 // archivedPlan reads the workspace that produced a revision, and checks it

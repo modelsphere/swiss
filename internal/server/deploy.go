@@ -25,6 +25,7 @@ import (
 	"github.com/modelsphere/swiss/internal/store"
 	"github.com/modelsphere/swiss/internal/values"
 	"gopkg.in/yaml.v3"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 type planRequest struct {
@@ -97,17 +98,20 @@ type planRequest struct {
 type applyRequest struct {
 	PlanHash string `json:"planHash"`
 	// ExpectRevision is the live helm revision the diff was computed against.
-	// It is the whole of the optimistic lock: the revision is helm's, held in
-	// the cluster, so two operators who diffed the same release cannot both
-	// apply. A failed latest attempt counts. status.helm lags that attempt and
-	// is not the lock while a helm secret exists. A version column in swissd's
-	// own database would have been a lock on a copy rather than on the thing
-	// being changed.
-	//
-	// Zero -- absent -- asserts nothing, which is what an apply that skipped the
-	// diff sends. The diff is optional, so the lock it carries is optional with
-	// it; the caller is giving up the concurrency check, not evading one.
+	// Helm only. The revision is helm's, held in the cluster, so two operators
+	// who diffed the same release cannot both apply. A failed latest attempt
+	// counts. Zero -- absent -- asserts nothing, which is what an apply that
+	// skipped the diff sends.
 	ExpectRevision int `json:"expectRevision,omitempty"`
+	// ExpectGeneration is metadata.generation of the LLMService the diff read.
+	// LLMService only. Zero asserts nothing, the same shape as an omitted
+	// expectRevision on helm. An old client that sends only expectRevision does
+	// not lock generation, and that number is not read as one: it used to
+	// false-conflict against status.helm, which stays on the last success.
+	//
+	// Annotation-only writes do not bump metadata.generation, so they are
+	// intentionally outside this lock. There is no second token for them.
+	ExpectGeneration int64 `json:"expectGeneration,omitempty"`
 	// Note is why this is being applied, in the operator's own words. Optional,
 	// recorded in the audit log and beside the release, and read by nothing --
 	// a diff says what changed, and only a person can say why.
@@ -139,6 +143,7 @@ type applyFlags struct {
 func (req applyRequest) opts(mode exec.Mode) applyOpts {
 	o := applyOpts{
 		ExpectRevision:       req.ExpectRevision,
+		ExpectGeneration:     req.ExpectGeneration,
 		Action:               actionName(mode),
 		Note:                 req.Note,
 		ForceConflicts:       req.ForceConflicts,
@@ -818,7 +823,7 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	st, err := s.liveRevision(ctx, p.Release.Namespace, p.Release.Name)
+	lock, err := s.previewLock(ctx, p.Release.Namespace, p.Release.Name)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -833,14 +838,68 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"planHash": p.Hash,
 		"changed":  res.Changed,
 		"output":   res.Output,
+	}
+	for k, v := range lock.fields() {
+		body[k] = v
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// previewLock is the concurrency token a diff hands back.
+// Helm: revision from the helm release. No generation.
+// LLMService: generation is metadata.generation, the lock. revision is
+// status.helm.revision, the last success, for display. Helm is not read.
+type previewLock struct {
+	Revision   int
+	Exists     bool
+	Generation int64
+	LLMSVC     bool
+}
+
+func (l previewLock) fields() map[string]any {
+	out := map[string]any{
 		// Carry these back so apply can assert nothing moved in between.
-		"revision": st.Revision,
-		"exists":   st.Exists,
-	})
+		"revision": l.Revision,
+		"exists":   l.Exists,
+	}
+	if l.LLMSVC {
+		out["generation"] = l.Generation
+	}
+	return out
+}
+
+func (s *Server) previewLock(ctx context.Context, namespace, name string) (previewLock, error) {
+	ns, err := s.resolveNamespace(ctx, namespace, name)
+	if err != nil {
+		return previewLock{}, err
+	}
+	b, _, err := s.backendFor(ctx, ns, name)
+	if err != nil {
+		return previewLock{}, err
+	}
+	if b != nil && b.Name() == backendLLMSVC {
+		u, err := s.llms.Get(ctx, ns, name)
+		if apierrors.IsNotFound(err) {
+			return previewLock{}, nil
+		}
+		if err != nil {
+			return previewLock{}, err
+		}
+		lock := previewLock{Exists: true, Generation: u.GetGeneration(), LLMSVC: true}
+		if obj, derr := llmsvc.FromUnstructured(u); derr == nil && obj.Status != nil && obj.Status.Helm != nil {
+			lock.Revision = int(obj.Status.Helm.Revision)
+		}
+		return lock, nil
+	}
+	st, err := exec.Lookup(ctx, s.probe, ns, name)
+	if err != nil {
+		return previewLock{}, err
+	}
+	return previewLock{Revision: st.Revision, Exists: st.Exists}, nil
 }
 
 func (s *Server) handleApply(mode exec.Mode) http.HandlerFunc {

@@ -189,14 +189,14 @@ Site profiles, swissd config and API request bodies are parsed strictly. This ru
 
 ```
 catalog entry ─┐
-site profile  ─┼─► compose ─► Plan ─► diff ─► apply | install ─► helm
+site profile  ─┼─► compose ─► Plan ─► diff ─► apply | install ─► helm or LLMService
 form / flags  ─┘             (hash)     ↓
-                                   revision lock
+                                   generation or revision lock
 ```
 
 `applyWith` on the site profile picks the backend for a new install: `helm` (default) or `llmsvc` (LLMService). A release already in the cluster stays on the backend that owns it.
 
-The revision in the lock is the highest helm secret, including a failed attempt. An LLMService records `status.helm` on success, so that field is the lock only when helm has no secret. `forceConflicts` takes fields another manager owns and does not skip a revision conflict or a pending apply.
+Helm locks on the live helm revision, including a failed attempt. The client sends that number back as `expectRevision`. An LLMService locks on `metadata.generation`: the diff returns it as `generation`, and the client sends it as `expectGeneration`. `status.helm.revision` is the last successful helm release, for display and history, and is not the lock. A failed apply whose `observedGeneration` has caught up can be retried. Pending, Applying, or `observedGeneration` still behind cannot. `forceConflicts` takes fields another manager owns and skips neither check. Annotation-only changes do not bump `metadata.generation`, so they are intentionally unlocked. An old client that sends only `expectRevision` on an LLMService does not lock generation.
 
 An LLMService swiss wrote carries `swiss.modelsphere.dev/plan-hash`. The live spec is the plan swiss reads:
 
@@ -208,7 +208,7 @@ An LLMService swiss wrote carries `swiss.modelsphere.dev/plan-hash`. The live sp
 | --- | --- |
 | `POST /api/plans` | compose; returns the plan and stores it by hash |
 | `POST /api/diff` | diff a stored plan against the live release |
-| `POST /api/apply` | upgrade, asserting the diffed revision when one is supplied |
+| `POST /api/apply` | upgrade, asserting `expectGeneration` (LLMService) or `expectRevision` (helm) when one is supplied |
 | `POST /api/install` | create |
 | `DELETE /api/releases/{ns}/{release}` | uninstall |
 | `POST /api/releases/{ns}/{release}/chat` | health check: one real inference request |

@@ -13,16 +13,16 @@ info:
     ```
     GET /api/catalog -> POST /api/plans -> POST /api/diff -> POST /api/install | /api/apply -> GET .../status
                                                ^                                    |
-                                               +------- re-diff <-------------------+   (409: live revision moved)
+                                               +------- re-diff <-------------------+   (409: generation or revision moved)
     ```
 
     | Step | Endpoint | Writes |
     |---|---|---|
     | browse | `GET /api/catalog`, `GET /api/catalog/{model}` | nothing |
     | compose | `POST /api/plans` | the plan, to swissd's database, keyed by `hash` |
-    | dry run | `POST /api/diff` | nothing; returns the live `revision` to assert |
+    | dry run | `POST /api/diff` | nothing; returns `generation` (LLMService) or `revision` (helm) to assert |
     | install | `POST /api/install` | the release (helm or LLMService) |
-    | upgrade | `POST /api/apply` with `expectRevision` | the release |
+    | upgrade | `POST /api/apply` with `expectGeneration` or `expectRevision` | the release |
     | roll back | `POST /api/releases/{ns}/{release}/rollback` | the release |
 
     ## Authentication
@@ -49,7 +49,7 @@ info:
     | 401 | not logged in |
     | 403 | read-only swissd (`server.allowDeploy` off), or swissd cannot write |
     | 404 | no such model, variant, plan, release or revision |
-    | 409 | the cluster moved or refuses: release exists / is missing / is pending, `expectRevision` stale, install method mismatch |
+    | 409 | the cluster moved or refuses: release exists / is missing / is pending or applying, `expectGeneration` or `expectRevision` stale, install method mismatch |
     | 412 | the release has no reachable entrypoint (probe, chat) |
     | 502 | a dependency failed: the Kubernetes API, the catalog, the chart registry, the SLO server |
     | 503 | not available on this swissd: no database, SLO server not ready |
@@ -829,7 +829,9 @@ paths:
       description: |
         `helmfile diff` of a plan against the live release. Send a stored
         `planHash`, or a `PlanRequest` to compose and diff in one call.
-        Pass the returned `revision` as `expectRevision` to apply.
+        Pass `generation` as `expectGeneration` for an LLMService, or `revision`
+        as `expectRevision` for helm. Annotation-only changes do not bump
+        `metadata.generation`, so that lock intentionally does not cover them.
       operationId: diff
       requestBody:
         required: true
@@ -893,8 +895,11 @@ paths:
       summary: Upgrade a release
       description: |
         Applies a stored plan to an existing release, on the backend that owns
-        it. `expectRevision` is the optimistic lock from the dry run; 409 when
-        the release moved. Naming the other `applyWith` is a 409.
+        it. `expectGeneration` is the LLMService lock (`metadata.generation`
+        from the dry run). `expectRevision` is the helm lock. 409 when the one
+        that applies has moved. An omitted token asserts nothing. Naming the
+        other `applyWith` is a 409. `forceConflicts` does not skip the lock or
+        an in-progress release.
       operationId: apply
       requestBody:
         required: true
@@ -1180,7 +1185,11 @@ paths:
     post:
       tags: [releases]
       summary: Dry-run a rollback
-      description: Diffs the revision's archived plan against the live release. Pass `revision` as the rollback's `expectRevision`. only `skipSchemaValidation` is used in applyFlags.
+      description: |
+        Diffs the revision's archived plan against the live release. Pass
+        `generation` as the rollback's `expectGeneration` for an LLMService, or
+        `revision` as `expectRevision` for helm. only `skipSchemaValidation` is
+        used in applyFlags.
       operationId: diffRevision
       parameters:
         - $ref: "#/components/parameters/namespace"
@@ -1219,7 +1228,10 @@ paths:
       summary: Roll back
       description: |
         Re-applies a revision's archived plan exactly as it ran, on the release's
-        own backend. `expectRevision` is required.
+        own backend. Helm requires `expectRevision`. An LLMService locks on
+        `expectGeneration`; omitting it asserts nothing, and `expectRevision` is
+        not read as a generation. Annotation-only changes do not bump
+        `metadata.generation`, so they are intentionally outside this lock.
       operationId: rollback
       parameters:
         - $ref: "#/components/parameters/namespace"
@@ -1230,10 +1242,11 @@ paths:
           application/json:
             schema:
               type: object
-              required: [toRevision, expectRevision]
+              required: [toRevision]
               properties:
                 toRevision: { type: integer, minimum: 1 }
-                expectRevision: { type: integer, minimum: 1, description: "The live revision you were looking at." }
+                expectRevision: { type: integer, description: "Helm only, and required there. The live helm revision you were looking at. Not read on an LLMService." }
+                expectGeneration: { type: integer, description: "LLMService only. `metadata.generation` from the preview. Omitted asserts nothing. Annotation-only changes do not bump generation, so they are intentionally outside this lock." }
                 note: { type: string }
                 applyFlags: { $ref: "#/components/schemas/ApplyFlags" }
       responses:
@@ -1503,14 +1516,15 @@ components:
     Conflict:
       description: |
         The cluster refuses: the release already exists (install) or does not
-        (apply), is pending or applying, moved past `expectRevision`, is an
-        external LLMService, is installed with the other method, or `llmsvc` is
-        unavailable here.
+        (apply), is pending or applying, moved past `expectRevision` (helm) or
+        `expectGeneration` (LLMService), is an external LLMService, is installed
+        with the other method, or `llmsvc` is unavailable here.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
           examples:
             moved: { value: { error: "release moved from revision 9 to 1 since you looked; re-check it before applying" } }
+            generation: { value: { error: "release moved from generation 9 to 3 since you looked; re-check it before applying" } }
             exists: { value: { error: "release models/qwen already exists at revision 2: use `swiss apply` to upgrade it" } }
             method: { value: { error: "release models/qwen is installed with llmsvc, not helm: an existing install keeps its method" } }
     PreconditionFailed:
@@ -2092,7 +2106,8 @@ components:
         planHash: { type: string }
         changed: { type: boolean, description: "False means nothing would change; applying would write an empty revision." }
         output: { type: string, description: "helmfile diff output." }
-        revision: { type: integer, description: "The live helm revision, including a failed latest attempt; send as `expectRevision`. An LLMService with no helm secret uses `status.helm.revision`. 0 when the release does not exist." }
+        revision: { type: integer, description: "Helm: the live helm revision, including a failed latest attempt; send as `expectRevision`. LLMService: `status.helm.revision`, the last success, for display. Not the apply lock. 0 when the release does not exist." }
+        generation: { type: integer, description: "LLMService `metadata.generation`, the apply lock. Send as `expectGeneration`. Absent on helm. Annotation-only changes do not bump it, so they are intentionally outside the lock." }
         exists: { type: boolean, description: "False means install, true means apply." }
 
     ApplyRequest:
@@ -2100,9 +2115,10 @@ components:
       required: [planHash]
       properties:
         planHash: { type: string, description: "A plan stored by `POST /api/plans`." }
-        expectRevision: { type: integer, description: "The live revision the diff saw, including a failed latest helm attempt. Omitted asserts nothing." }
+        expectRevision: { type: integer, description: "Helm only. The live helm revision the diff saw, including a failed latest attempt. Omitted asserts nothing. Not read on an LLMService, and not a generation." }
+        expectGeneration: { type: integer, description: "LLMService only. `metadata.generation` from the diff. Omitted asserts nothing: an old client that sends only `expectRevision` loses the generation lock and no longer false-conflicts against the last success. Annotation-only changes do not bump `metadata.generation`, so they are intentionally outside this lock." }
         note: { type: string, description: "Why; recorded in the log and beside the release." }
-        forceConflicts: { type: boolean, default: false, deprecated: true, description: "Use `applyFlags.forceConflicts`, which overrides this when sent." }
+        forceConflicts: { type: boolean, default: false, deprecated: true, description: "Use `applyFlags.forceConflicts`, which overrides this when sent. Does not skip the generation lock or an in-progress LLMService." }
         applyFlags: { $ref: "#/components/schemas/ApplyFlags" }
         applyWith:
           $ref: "#/components/schemas/ApplyWith"
@@ -2113,7 +2129,7 @@ components:
       description: Per-request options for diff, install, apply and rollback. Not stored in the plan. Each endpoint uses the flags that apply to it and ignores the rest.
       properties:
         skipSchemaValidation: { type: boolean, default: false, description: "Skip the chart's values.schema.json check: helm, helmfile and helm-diff run with --skip-schema-validation; an LLMService gets the annotation `serving.modelsphere.dev/skip-schema-validation: \"true\"`." }
-        forceConflicts: { type: boolean, default: false, description: "Take fields another field manager owns (a hand `kubectl edit`)." }
+        forceConflicts: { type: boolean, default: false, description: "Take fields another field manager owns (a hand `kubectl edit`). Does not skip the generation lock or an in-progress release." }
         createNamespace: { type: boolean, default: false, description: "Create the release's namespace if it does not exist." }
 
     ApplyResult:
@@ -2189,7 +2205,7 @@ components:
         namespace: { type: string }
         chart: { type: string, description: "`name-version`." }
         status: { type: string, description: "helm's status." }
-        revision: { type: integer, description: "Helm's revision. On an LLMService row this is status.helm.revision, which lags a failed attempt; the apply lock is the release status revision." }
+        revision: { type: integer, description: "Helm's revision. On an LLMService row this is status.helm.revision, the last success. The apply lock is metadata.generation on the release status." }
         updated: { type: string, format: date-time }
         model: { type: string }
         variant: { type: string }
@@ -2244,8 +2260,9 @@ components:
         release: { type: string }
         namespace: { type: string }
         exists: { type: boolean }
-        revision: { type: integer, description: "The live helm revision an upgrade locks, including a failed latest attempt. An LLMService with no helm secret uses status.helm.revision. planStatus.revision and llmservice.revision stay the operator's recorded status.helm, which lags a failure." }
-        helmStatus: { type: string, description: "Helm status of that revision (deployed, failed, pending-upgrade, and the rest). A failed latest attempt is failed here even when status.helm still says deployed." }
+        revision: { type: integer, description: "Helm: the live revision an upgrade locks, including a failed latest attempt. LLMService: status.helm.revision, the last success, for display. Not the apply lock. planStatus.revision and llmservice.revision are that same recorded revision." }
+        generation: { type: integer, description: "LLMService metadata.generation, the apply lock. Absent on helm. Annotation-only changes do not bump it, so they are intentionally outside the lock." }
+        helmStatus: { type: string, description: "Helm status of that revision (deployed, failed, pending-upgrade, and the rest). On an LLMService this is status.helm.status, the last success, not a newer helm secret." }
         pods:
           type: [array, "null"]
           items:
@@ -2282,7 +2299,7 @@ components:
           properties:
             phase: { type: string, enum: [applying, applied, failed, uninstalling] }
             action: { type: string }
-            revision: { type: integer, description: "On helm, the revision swiss recorded. On llmsvc, status.helm.revision as the operator wrote it, which lags a failed attempt. Not the apply lock." }
+            revision: { type: integer, description: "On helm, the revision swiss recorded. On llmsvc, status.helm.revision as the operator wrote it, the last success. Not the apply lock." }
             startedAt: { type: string, format: date-time }
             updatedAt: { type: string, format: date-time }
             error: { type: string }
@@ -2297,7 +2314,7 @@ components:
             phase: { type: string, description: "uninstalling while metadata.deletionTimestamp is set or status.phase is Deleting; otherwise the operator's phase.", examples: [Applying, Applied, Failed, uninstalling] }
             operatorPhase: { type: string, description: "status.phase as the operator wrote it, including Deleting.", examples: [Applying, Applied, Failed, Deleting] }
             message: { type: string }
-            revision: { type: integer, description: "status.helm.revision as the operator recorded it. It lags a failed helm attempt. The apply lock is the release revision." }
+            revision: { type: integer, description: "status.helm.revision as the operator recorded it, the last success. Not the apply lock; that is metadata.generation on the release." }
             deletion:
               $ref: "#/components/schemas/LLMDeletion"
             conditions:
@@ -2343,7 +2360,7 @@ components:
         variant: { type: string }
         chart: { type: string }
         planHash: { type: string }
-        current: { type: boolean, description: "True when this row is the live helm revision, including a failed latest attempt the operator has not recorded. An LLMService with no helm secret uses status.helm." }
+        current: { type: boolean, description: "True when this row is the current one: the live helm revision on helm, including a failed latest attempt, or status.helm.revision on an LLMService. A helm secret is not consulted for an LLMService." }
 
     EntrypointAuth:
       type: object

@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/modelsphere/swiss/internal/catalog"
-	"github.com/modelsphere/swiss/internal/cluster"
 	"github.com/modelsphere/swiss/internal/exec"
 	"github.com/modelsphere/swiss/internal/llmsvc"
 	"github.com/modelsphere/swiss/internal/plan"
@@ -61,19 +60,14 @@ func (b llmBackend) Revisions(ctx context.Context, ns, release string) ([]revisi
 	}
 	var history []llmsvc.HistoryEntry
 	var helmRev int64
-	helmStatus := ""
 	if obj.Status != nil {
 		history = obj.Status.History
 		if obj.Status.Helm != nil {
+			// Last success the operator recorded. A helm secret is not the
+			// current marker and is not the apply lock.
 			helmRev = obj.Status.Helm.Revision
-			helmStatus = obj.Status.Helm.Status
 		}
 	}
-	looked, err := exec.Lookup(ctx, b.s.probe, ns, release)
-	if err != nil {
-		return nil, err
-	}
-	current := int64(liveHelm(looked, int(helmRev), helmStatus).Revision)
 
 	out := make([]revision, 0, len(history))
 	seen := map[int]bool{}
@@ -81,7 +75,7 @@ func (b llmBackend) Revisions(ctx context.Context, ns, release string) ([]revisi
 		row := revision{
 			Revision: int(h.Revision),
 			PlanHash: h.Hash,
-			Current:  h.Revision == current,
+			Current:  helmRev != 0 && h.Revision == helmRev,
 		}
 		if h.ControllerRevision != "" {
 			crs, err := b.s.llms.ControllerRevisions(ctx, ns, []string{h.ControllerRevision})
@@ -108,7 +102,7 @@ func (b llmBackend) Revisions(ctx context.Context, ns, release string) ([]revisi
 		if seen[n] {
 			continue
 		}
-		row := revision{Revision: n, Current: int64(n) == current}
+		row := revision{Revision: n, Current: helmRev != 0 && int64(n) == helmRev}
 		if data, err := b.s.probe.Secret(ctx, archiveRef(ns, release, n)); err == nil {
 			if sum, err := parsePlanSummary([]byte(data[plan.MetaFile])); err == nil {
 				row.Model, row.Version, row.Variant = sum.Model, sum.Version, sum.Variant
@@ -169,14 +163,14 @@ func (b llmBackend) Apply(ctx context.Context, p *plan.Plan, mode exec.Mode, o a
 	ref := p.Release.Namespace + "/" + p.Release.Name
 
 	if mode == exec.Install {
+		// A helm release of this name is still a collision. The lookup is that
+		// existence check, not the concurrency token: an upgrade locks on
+		// metadata.generation and does not read helm to fill or compare it.
 		st, err := exec.Lookup(ctx, s.probe, p.Release.Namespace, p.Release.Name)
 		if err != nil {
 			return applyResult{}, failErr(http.StatusBadGateway, err)
 		}
 		if err := exec.Check(st, mode, p); err != nil {
-			return applyResult{}, failErr(http.StatusConflict, err)
-		}
-		if err := exec.CheckRevision(st, o.ExpectRevision); err != nil {
 			return applyResult{}, failErr(http.StatusConflict, err)
 		}
 	}
@@ -199,34 +193,15 @@ func (b llmBackend) Apply(ctx context.Context, p *plan.Plan, mode exec.Mode, o a
 		if err != nil {
 			return applyResult{}, failErr(http.StatusBadGateway, err)
 		}
-		phase, helmRev, helmStatus := "", 0, ""
+		phase := ""
 		if obj.Status != nil {
 			phase = obj.Status.Phase
-			if obj.Status.Helm != nil {
-				helmRev = int(obj.Status.Helm.Revision)
-				helmStatus = obj.Status.Helm.Status
-			}
-		}
-		// Applying is the operator's own in-flight word. A pending helm status
-		// is checked after it, so this refusal stays the one a caller sees.
-		if phase == llmsvc.PhaseApplying {
-			return applyResult{}, fail(http.StatusConflict, "release %s is %s: wait for it, or `helm rollback` first", ref, phase)
 		}
 		failed = phase == llmsvc.PhaseFailed
-		looked, err := exec.Lookup(ctx, s.probe, p.Release.Namespace, p.Release.Name)
-		if err != nil {
-			return applyResult{}, failErr(http.StatusBadGateway, err)
-		}
-		live := liveHelm(looked, helmRev, helmStatus)
-		// The LLMService is the release. An empty helm record is not "no
-		// release": Check would send the caller to install.
-		if live.Exists {
-			if err := exec.Check(live, exec.Upgrade, p); err != nil {
-				return applyResult{}, failErr(http.StatusConflict, err)
-			}
-		}
-		if err := exec.CheckRevision(live, o.ExpectRevision); err != nil {
-			return applyResult{}, failErr(http.StatusConflict, err)
+		// forceConflicts is a field-manager flag. It does not skip the
+		// generation lock or the in-progress refusal.
+		if err := llmConcurrency(ref, cur, obj, o.ExpectGeneration); err != nil {
+			return applyResult{}, err
 		}
 	}
 
@@ -299,11 +274,13 @@ func (b llmBackend) Apply(ctx context.Context, p *plan.Plan, mode exec.Mode, o a
 		}
 	}
 
-	// A write that changes only annotations leaves the generation alone, so a
-	// failed release's status is already "observed" -- the last attempt's.
-	// Turning skip-schema-validation on for a release its schema refused is
-	// exactly that write. The operator marks it Applying before it tries
-	// again, so wait for a status written after ours.
+	// A write that changes only annotations leaves metadata.generation alone,
+	// so the generation lock does not cover it. That is intentional: there is
+	// no second token for an annotation-only change. A failed release's status
+	// is already "observed" -- the last attempt's. Turning skip-schema-validation
+	// on for a release its schema refused is exactly that write. The operator
+	// marks it Applying before it tries again, so wait for a status written
+	// after ours.
 	after := ""
 	if failed && wrote.GetGeneration() == cur.GetGeneration() && wrote.GetResourceVersion() != cur.GetResourceVersion() {
 		after = wrote.GetResourceVersion()
@@ -589,6 +566,44 @@ func fillRevision(row *revision, snap revisionSnap) {
 	}
 }
 
+// llmConcurrency is the LLMService apply lock and the in-progress gate.
+// expectGeneration is metadata.generation from the preview. Zero asserts
+// nothing, including when the client sent only expectRevision: that field is
+// the helm lock and is not a generation.
+//
+// In progress is independent of the lock. Phase Pending or Applying, or
+// observedGeneration behind generation, is refused. Applied or Failed with
+// observedGeneration caught up is not in progress, even when status.helm
+// still names the last success. forceConflicts does not reach this function
+// as a way to skip it.
+//
+// Annotation-only writes do not bump metadata.generation, so they are
+// intentionally outside the lock.
+func llmConcurrency(ref string, u *unstructured.Unstructured, obj *llmsvc.LLMService, expect int64) error {
+	if u == nil {
+		return fail(http.StatusConflict, "no release %s: use `swiss install` to create it", ref)
+	}
+	gen := u.GetGeneration()
+	if expect != 0 && expect != gen {
+		return failErr(http.StatusConflict, &exec.RevisionConflictError{Msg: fmt.Sprintf(
+			"release moved from generation %d to %d since you looked; re-check it before applying", expect, gen)})
+	}
+	phase := ""
+	var observed int64
+	hasStatus := obj != nil && obj.Status != nil
+	if hasStatus {
+		phase = obj.Status.Phase
+		observed = obj.Status.ObservedGeneration
+	}
+	if phase == llmsvc.PhasePending || phase == llmsvc.PhaseApplying {
+		return fail(http.StatusConflict, "release %s is %s: wait for it, or `helm rollback` first", ref, phase)
+	}
+	if gen > 0 && (!hasStatus || observed < gen) {
+		return fail(http.StatusConflict, "release %s is in progress: observedGeneration %d is behind generation %d", ref, observed, gen)
+	}
+	return nil
+}
+
 func planFromRevision(ns, release string, cr *appsv1.ControllerRevision) (*plan.Plan, error) {
 	snap, err := decodeRevision(cr)
 	if err != nil {
@@ -605,51 +620,6 @@ func planFromRevision(ns, release string, cr *appsv1.ControllerRevision) (*plan.
 		return nil, err
 	}
 	return llmsvc.ToPlan(u)
-}
-
-// liveHelm is the revision an upgrade locks. A helm secret is that revision,
-// including a failed attempt. status.helm is written on success and lags one,
-// so it counts only when helm has no secret.
-func liveHelm(st exec.State, helmRev int, helmStatus string) exec.State {
-	if st.Exists {
-		return st
-	}
-	if helmRev > 0 || helmStatus != "" {
-		return exec.State{Exists: true, Revision: helmRev, Status: helmStatus}
-	}
-	return exec.State{}
-}
-
-func releaseState(rel *cluster.Release) exec.State {
-	if rel == nil || rel.Revision == 0 && rel.Status == "" {
-		return exec.State{}
-	}
-	return exec.State{Exists: true, Status: rel.Status, Revision: rel.Revision}
-}
-
-// liveRevision is what expectRevision locks: liveHelm for callers that have
-// not already read the LLMService.
-func (s *Server) liveRevision(ctx context.Context, ns, name string) (exec.State, error) {
-	st, err := exec.Lookup(ctx, s.probe, ns, name)
-	if err != nil || st.Exists || s.llms == nil || !s.llmsvcAccess(ctx).visible() {
-		return st, err
-	}
-	u, err := s.llms.Get(ctx, ns, name)
-	switch {
-	case err == nil:
-	case apierrors.IsNotFound(err):
-		return st, nil
-	case apierrors.IsForbidden(err):
-		s.noteLLMSVCForbidden()
-		return st, nil
-	default:
-		return exec.State{}, err
-	}
-	obj, derr := llmsvc.FromUnstructured(u)
-	if derr != nil || obj.Status == nil || obj.Status.Helm == nil {
-		return st, nil
-	}
-	return liveHelm(st, int(obj.Status.Helm.Revision), obj.Status.Helm.Status), nil
 }
 
 func chartLabel(name, version string) string {

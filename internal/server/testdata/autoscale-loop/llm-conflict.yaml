@@ -1,5 +1,5 @@
 name: llm-conflict
-description: an llmsvc revision conflict is not retried this tick
+description: an llmsvc generation conflict is not retried this tick
 input:
   backend: llmsvc
   decision: 2
