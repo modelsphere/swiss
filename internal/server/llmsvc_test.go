@@ -954,14 +954,14 @@ func TestLLMRollback(t *testing.T) {
 	if code, out := post(t, rig.srv, "/api/install", map[string]any{"planHash": hash}); code != 200 {
 		t.Fatalf("install %d %v", code, out)
 	}
-	code, st := get(t, rig.srv, "/api/releases/models/"+llmRelease+"/status")
-	if code != 200 || asNum(st["generation"]) != 1 {
-		t.Fatalf("status %d %v", code, st)
-	}
 	next := rig.storePlan(t, map[string]any{
 		"release": llmRelease, "overrides": map[string]any{"replicaCount": 7},
 	})
-	if code, out := post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectRevision": asNum(st["generation"])}); code != 200 {
+	code, diff := post(t, rig.srv, "/api/diff", map[string]any{"planHash": next})
+	if _, ok := diff["generation"]; ok || code != 200 || asNum(diff["revision"]) != 1 {
+		t.Fatalf("diff %d %v", code, diff)
+	}
+	if code, out := post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectRevision": asNum(diff["revision"])}); code != 200 {
 		t.Fatalf("apply %d %v", code, out)
 	}
 	_, mid := rig.mustGet(t, "models", llmRelease)
@@ -969,13 +969,13 @@ func TestLLMRollback(t *testing.T) {
 	if !strings.Contains(string(raw), "replicaCount") {
 		t.Fatalf("upgrade did not change the spec: %s", raw)
 	}
-	code, st = get(t, rig.srv, "/api/releases/models/"+llmRelease+"/status")
-	gen := asNum(st["generation"])
-	if code != 200 || gen < 1 {
+	code, st := get(t, rig.srv, "/api/releases/models/"+llmRelease+"/status")
+	if _, ok := st["generation"]; ok || code != 200 || asNum(st["revision"]) != 2 {
 		t.Fatalf("status %d %v", code, st)
 	}
 	code, preview := post(t, rig.srv, "/api/releases/models/"+llmRelease+"/revisions/1/diff", map[string]any{})
-	if code != 200 || asNum(preview["generation"]) != gen {
+	gen := asNum(preview["revision"])
+	if _, ok := preview["generation"]; ok || code != 200 || gen < 2 {
 		t.Fatalf("revision diff %d %v", code, preview)
 	}
 

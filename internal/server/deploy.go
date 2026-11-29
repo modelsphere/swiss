@@ -100,10 +100,9 @@ type applyRequest struct {
 	// ExpectRevision is the lock the diff handed back. Zero asserts nothing,
 	// which is what an apply that skipped the diff sends.
 	//
-	// Helm compares it against the live helm revision; LLMService compares it
-	// against metadata.generation (returned by the preview as generation).
-	// Annotation-only writes do not bump metadata.generation, so they are
-	// intentionally outside this lock.
+	// DiffResult.revision carries the live helm revision on helm, or
+	// metadata.generation on llmsvc. Annotation-only writes do not bump
+	// metadata.generation, so they are intentionally outside this lock.
 	ExpectRevision int `json:"expectRevision,omitempty"`
 	// Note is why this is being applied, in the operator's own words. Optional,
 	// recorded in the audit log and beside the release, and read by nothing --
@@ -830,38 +829,22 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	body := map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"planHash": p.Hash,
 		"changed":  res.Changed,
 		"output":   res.Output,
-	}
-	for k, v := range lock.fields() {
-		body[k] = v
-	}
-	writeJSON(w, http.StatusOK, body)
-}
-
-// previewLock is the concurrency token a diff hands back.
-// Helm: revision from the helm release. No generation.
-// LLMService: generation is metadata.generation, sent back as expectRevision;
-// revision stays status.helm.revision for display and is not the lock.
-type previewLock struct {
-	Revision   int
-	Exists     bool
-	Generation int64
-	LLMSVC     bool
-}
-
-func (l previewLock) fields() map[string]any {
-	out := map[string]any{
 		// Carry these back so apply can assert nothing moved in between.
-		"revision": l.Revision,
-		"exists":   l.Exists,
-	}
-	if l.LLMSVC {
-		out["generation"] = l.Generation
-	}
-	return out
+		"revision": lock.Revision,
+		"exists":   lock.Exists,
+	})
+}
+
+// previewLock is the concurrency token a diff hands back as revision.
+// Helm: the live helm revision.
+// LLMService: metadata.generation (status.helm.revision is not the lock).
+type previewLock struct {
+	Revision int
+	Exists   bool
 }
 
 func (s *Server) previewLock(ctx context.Context, namespace, name string) (previewLock, error) {
@@ -881,11 +864,7 @@ func (s *Server) previewLock(ctx context.Context, namespace, name string) (previ
 		if err != nil {
 			return previewLock{}, err
 		}
-		lock := previewLock{Exists: true, Generation: u.GetGeneration(), LLMSVC: true}
-		if obj, derr := llmsvc.FromUnstructured(u); derr == nil && obj.Status != nil && obj.Status.Helm != nil {
-			lock.Revision = int(obj.Status.Helm.Revision)
-		}
-		return lock, nil
+		return previewLock{Revision: int(u.GetGeneration()), Exists: true}, nil
 	}
 	st, err := exec.Lookup(ctx, s.probe, ns, name)
 	if err != nil {

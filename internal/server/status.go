@@ -28,15 +28,11 @@ type releaseStatus struct {
 	Namespace   string             `json:"namespace"`
 	Exists      bool               `json:"exists"`
 	Revision    int                `json:"revision"`
-	// Generation is metadata.generation of an LLMService, sent back as
-	// expectRevision if needed. Omitted on helm. Revision stays status.helm.revision
-	// for display and is not the lock.
-	Generation int64         `json:"generation,omitempty"`
-	HelmStatus string        `json:"helmStatus,omitempty"`
-	Pods       []cluster.Pod `json:"pods"`
-	Ready      int           `json:"ready"`
-	Total      int           `json:"total"`
-	Route      string        `json:"route,omitempty"`
+	HelmStatus  string             `json:"helmStatus,omitempty"`
+	Pods        []cluster.Pod      `json:"pods"`
+	Ready       int                `json:"ready"`
+	Total       int                `json:"total"`
+	Route       string             `json:"route,omitempty"`
 	// URL is that route on the site's gateway, when the profile names one.
 	URL string `json:"url,omitempty"`
 	// Model is what the engine advertises, so a caller can name it in a request.
@@ -122,8 +118,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, berr.Error())
 		return
 	}
-	// An LLMService reports status.helm and metadata.generation off the object,
-	// so skip the helm release lookup on that backend.
+	// An LLMService reports status.helm off the object, so skip the helm release lookup.
 	var rel *cluster.Release
 	if b == nil || b.Name() != backendLLMSVC {
 		var err error
@@ -157,7 +152,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		out.ManagedBy = llmsvc.CanaryOwnership(u)
 		out.AssignedTo = llmsvc.CanaryAssigned(u)
 		out.Exists = true
-		out.Generation = u.GetGeneration()
 		var obj *llmsvc.LLMService
 		if decoded, err := llmsvc.FromUnstructured(u); err == nil {
 			obj = decoded

@@ -24,7 +24,7 @@ type rollbackRequest struct {
 	// operator is likely to be acting on the same release -- so it asserts that
 	// nothing moved rather than silently overwriting whatever landed in between.
 	// Helm compares it to the live helm revision; LLMService compares it to
-	// metadata.generation (returned by the preview as generation).
+	// metadata.generation (returned as DiffResult.revision).
 	ExpectRevision int `json:"expectRevision"`
 	// Note is why the release is going back, in the operator's own words. A
 	// rollback is the operation whose reason is least recoverable from the
@@ -165,10 +165,9 @@ func (s *Server) handleRevisionPlan(w http.ResponseWriter, r *http.Request) {
 
 // handleRevisionDiff renders what rolling back to a revision would change,
 // against the release as it is now. Optional, like every other diff here, and
-// like every other diff it carries back the concurrency token it saw. Helm
-// returns revision. An LLMService returns metadata.generation as generation;
-// revision is status.helm, the last success, for display. A rollback sends
-// that generation back as expectRevision. toRevision is the history key.
+// like every other diff it carries back the concurrency token it saw as
+// revision (the live helm revision on helm, or metadata.generation on llmsvc).
+// toRevision remains the status.history helm revision.
 func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextWithTimeout(r, 5*time.Minute)
 	defer cancel()
@@ -210,16 +209,15 @@ func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	body := map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"planHash":   p.Hash,
 		"toRevision": rev,
 		"changed":    res.Changed,
 		"output":     res.Output,
-	}
-	for k, v := range lock.fields() {
-		body[k] = v
-	}
-	writeJSON(w, http.StatusOK, body)
+		// Carry these back so the rollback can assert nothing moved in between.
+		"revision": lock.Revision,
+		"exists":   lock.Exists,
+	})
 }
 
 // handleRollback re-applies an archived plan as a new revision.

@@ -197,12 +197,17 @@ func assertRevisionPlan(t *testing.T, rig *llmRig, rev int, hash string, secret 
 
 func assertPreview(t *testing.T, out map[string]any, b llmBaseline) {
 	t.Helper()
-	gen, ok := out["generation"]
-	if !ok || asNum(gen) != int(b.gen) || asNum(out["revision"]) != int(b.helmRev) || out["exists"] != true {
-		t.Fatalf("preview generation %v revision %v exists %v, want %d %d true", gen, out["revision"], out["exists"], b.gen, b.helmRev)
+	if _, ok := out["generation"]; ok {
+		t.Fatalf("unexpected generation field in preview: %v", out)
+	}
+	if asNum(out["revision"]) != int(b.gen) || out["exists"] != true {
+		t.Fatalf("preview revision %v exists %v, want %d true", out["revision"], out["exists"], b.gen)
 	}
 	if b.secret != nil && asNum(out["revision"]) == b.secret.Revision {
 		t.Fatalf("preview revision came from the helm secret: %v", out["revision"])
+	}
+	if b.helmRev != 0 && int(b.helmRev) != int(b.gen) && asNum(out["revision"]) == int(b.helmRev) {
+		t.Fatalf("preview revision came from status.helm: %v", out["revision"])
 	}
 }
 
@@ -212,15 +217,18 @@ func assertStatus(t *testing.T, rig *llmRig, b llmBaseline) {
 	if code != 200 {
 		t.Fatalf("status %d %v", code, st)
 	}
+	if _, ok := st["generation"]; ok {
+		t.Fatalf("unexpected generation field in status: %v", st)
+	}
 	if b.noStatus {
 		ps, _ := st["planStatus"].(map[string]any)
-		if asNum(st["generation"]) != int(b.gen) || asNum(st["revision"]) != 0 || st["helmStatus"] != nil || st["llmservice"] != nil || ps["phase"] != phaseApplying {
+		if asNum(st["revision"]) != 0 || st["helmStatus"] != nil || st["llmservice"] != nil || ps["phase"] != phaseApplying {
 			t.Fatalf("nil-status status %v", st)
 		}
 		return
 	}
-	if asNum(st["generation"]) != int(b.gen) || asNum(st["revision"]) != int(b.helmRev) || st["helmStatus"] != b.helmStat {
-		t.Fatalf("status generation %v revision %v helmStatus %v, want %d %d %s", st["generation"], st["revision"], st["helmStatus"], b.gen, b.helmRev, b.helmStat)
+	if asNum(st["revision"]) != int(b.helmRev) || st["helmStatus"] != b.helmStat {
+		t.Fatalf("status revision %v helmStatus %v, want %d %s", st["revision"], st["helmStatus"], b.helmRev, b.helmStat)
 	}
 	ps, _ := st["planStatus"].(map[string]any)
 	svc, _ := st["llmservice"].(map[string]any)
