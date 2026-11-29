@@ -196,8 +196,6 @@ form / flags  ─┘             (hash)     ↓
 
 `applyWith` on the site profile picks the backend for a new install: `helm` (default) or `llmsvc` (LLMService). A release already in the cluster stays on the backend that owns it.
 
-Helm locks on the live helm revision sent back as `expectRevision`. An LLMService uses the same field for `metadata.generation`: the diff returns that number as `generation`, while `revision` and rollback `toRevision` stay the last successful helm revision from `status.helm` and `status.history`. A failed apply whose `observedGeneration` has caught up can be retried by sending the current generation; Pending, Applying, or `observedGeneration` still behind cannot, even with `forceConflicts`. Annotation-only changes do not bump `metadata.generation`, so they are intentionally outside this lock. Omitted `expectRevision` asserts nothing on `/api/apply`.
-
 An LLMService swiss wrote carries `swiss.modelsphere.dev/plan-hash`. The live spec is the plan swiss reads:
 
 - A `kubectl edit` leaves that annotation behind. Reads recompute the hash over the live spec and set `editedInPlace` on the deployment row and on status. It is not drift.
