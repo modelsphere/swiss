@@ -113,16 +113,20 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	ns, release := r.PathValue("namespace"), r.PathValue("release")
-	rel, err := s.releaseRecord(ctx, ns, release)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-
 	b, cleanup, berr := s.backendFor(ctx, ns, release)
 	if berr != nil {
 		writeError(w, http.StatusBadGateway, berr.Error())
 		return
+	}
+	// An LLMService reports status.helm off the object, so skip the helm release lookup.
+	var rel *cluster.Release
+	if b == nil || b.Name() != backendLLMSVC {
+		var err error
+		rel, err = s.releaseRecord(ctx, ns, release)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
 	}
 
 	out := releaseStatus{Release: release, Namespace: ns}
@@ -147,10 +151,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		out.UID = string(u.GetUID())
 		out.ManagedBy = llmsvc.CanaryOwnership(u)
 		out.AssignedTo = llmsvc.CanaryAssigned(u)
+		out.Exists = true
 		var obj *llmsvc.LLMService
 		if decoded, err := llmsvc.FromUnstructured(u); err == nil {
 			obj = decoded
-			out.Exists = true
 			if obj.Status != nil {
 				out.Service = llmStatusFrom(obj.Status)
 				if obj.Status.Helm != nil {
@@ -158,8 +162,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 					out.HelmStatus = obj.Status.Helm.Status
 				}
 			}
-		} else {
-			out.Exists = true
 		}
 		if llmDeleting(u, obj) {
 			out.Exists = true

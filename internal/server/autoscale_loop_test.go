@@ -250,6 +250,7 @@ func runLLMLoop(t *testing.T, tc loopCase) {
 	if _, err := rig.c.Create(t.Context(), u); err != nil {
 		t.Fatal(err)
 	}
+	spy := watchHelm(rig.s)
 	seeded, err := rig.c.Get(t.Context(), ns, release)
 	if err != nil {
 		t.Fatal(err)
@@ -281,13 +282,9 @@ func runLLMLoop(t *testing.T, tc loopCase) {
 			}
 			copied := obj.(*unstructured.Unstructured).DeepCopy()
 			if n >= 6 {
-				helm, _, _ := unstructured.NestedMap(copied.Object, "status", "helm")
-				if helm == nil {
-					helm = map[string]any{}
-				}
-				helm["revision"] = int64(99)
-				helm["status"] = "deployed"
-				_ = unstructured.SetNestedMap(copied.Object, helm, "status", "helm")
+				// The lock was captured on an earlier Get. This copy is what
+				// apply re-reads. A new generation conflicts; status.helm does not.
+				copied.SetGeneration(copied.GetGeneration() + 1)
 			}
 			return true, copied, nil
 		})
@@ -295,6 +292,9 @@ func runLLMLoop(t *testing.T, tc loopCase) {
 
 	logs := captureLog(rig.s)
 	rig.s.autoscaleTick(t.Context())
+	if n := spy.calls.Load(); n != 0 {
+		t.Errorf("llmsvc autoscale called helm Release %d times", n)
+	}
 	gotGets := gets.Load()
 	if int(updates.Load()) != tc.Expected.Applies {
 		t.Fatalf("updates %d, want %d (gets %d) log=%s", updates.Load(), tc.Expected.Applies, gotGets, logs.String())

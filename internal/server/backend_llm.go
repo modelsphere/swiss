@@ -161,14 +161,14 @@ func (b llmBackend) Apply(ctx context.Context, p *plan.Plan, mode exec.Mode, o a
 	ref := p.Release.Namespace + "/" + p.Release.Name
 
 	if mode == exec.Install {
+		// A helm release of this name is still a collision. The lookup is that
+		// existence check, not the concurrency token: an upgrade locks on
+		// metadata.generation and does not read helm to fill or compare it.
 		st, err := exec.Lookup(ctx, s.probe, p.Release.Namespace, p.Release.Name)
 		if err != nil {
 			return applyResult{}, failErr(http.StatusBadGateway, err)
 		}
 		if err := exec.Check(st, mode, p); err != nil {
-			return applyResult{}, failErr(http.StatusConflict, err)
-		}
-		if err := exec.CheckRevision(st, o.ExpectRevision); err != nil {
 			return applyResult{}, failErr(http.StatusConflict, err)
 		}
 	}
@@ -191,19 +191,15 @@ func (b llmBackend) Apply(ctx context.Context, p *plan.Plan, mode exec.Mode, o a
 		if err != nil {
 			return applyResult{}, failErr(http.StatusBadGateway, err)
 		}
-		phase, helmRev := "", 0
+		phase := ""
 		if obj.Status != nil {
 			phase = obj.Status.Phase
-			if obj.Status.Helm != nil {
-				helmRev = int(obj.Status.Helm.Revision)
-			}
-		}
-		if phase == llmsvc.PhaseApplying {
-			return applyResult{}, fail(http.StatusConflict, "release %s is %s: wait for it, or `helm rollback` first", ref, phase)
 		}
 		failed = phase == llmsvc.PhaseFailed
-		if err := exec.CheckRevision(exec.State{Exists: true, Revision: helmRev}, o.ExpectRevision); err != nil {
-			return applyResult{}, failErr(http.StatusConflict, err)
+		// forceConflicts is a field-manager flag. It does not skip the
+		// generation lock or the in-progress refusal.
+		if err := llmConcurrency(ref, cur, obj, int64(o.ExpectRevision)); err != nil {
+			return applyResult{}, err
 		}
 	}
 
@@ -564,6 +560,35 @@ func fillRevision(row *revision, snap revisionSnap) {
 	if h := snap.Annotations[llmsvc.AnnPlanHash]; h != "" {
 		row.PlanHash = h
 	}
+}
+
+// llmConcurrency enforces the LLMService generation lock and refuses applies
+// while the operator has not caught up. Zero expect asserts nothing.
+// Annotation-only writes do not bump metadata.generation, so they are
+// intentionally outside this lock.
+func llmConcurrency(ref string, u *unstructured.Unstructured, obj *llmsvc.LLMService, expect int64) error {
+	if u == nil {
+		return fail(http.StatusConflict, "no release %s: use `swiss install` to create it", ref)
+	}
+	gen := u.GetGeneration()
+	if expect != 0 && expect != gen {
+		return failErr(http.StatusConflict, &exec.RevisionConflictError{Msg: fmt.Sprintf(
+			"release moved from generation %d to %d since you looked; re-check it before applying", expect, gen)})
+	}
+	phase := ""
+	var observed int64
+	hasStatus := obj != nil && obj.Status != nil
+	if hasStatus {
+		phase = obj.Status.Phase
+		observed = obj.Status.ObservedGeneration
+	}
+	if phase == llmsvc.PhasePending || phase == llmsvc.PhaseApplying {
+		return fail(http.StatusConflict, "release %s is %s: wait for the operator to finish", ref, phase)
+	}
+	if gen > 0 && (!hasStatus || observed < gen) {
+		return fail(http.StatusConflict, "release %s is in progress: observedGeneration %d is behind generation %d", ref, observed, gen)
+	}
+	return nil
 }
 
 func planFromRevision(ns, release string, cr *appsv1.ControllerRevision) (*plan.Plan, error) {

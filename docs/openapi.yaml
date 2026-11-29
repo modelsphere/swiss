@@ -13,16 +13,16 @@ info:
     ```
     GET /api/catalog -> POST /api/plans -> POST /api/diff -> POST /api/install | /api/apply -> GET .../status
                                                ^                                    |
-                                               +------- re-diff <-------------------+   (409: live revision moved)
+                                               +------- re-diff <-------------------+   (409: expectRevision moved)
     ```
 
     | Step | Endpoint | Writes |
     |---|---|---|
     | browse | `GET /api/catalog`, `GET /api/catalog/{model}` | nothing |
     | compose | `POST /api/plans` | the plan, to swissd's database, keyed by `hash` |
-    | dry run | `POST /api/diff` | nothing; returns the live `revision` to assert |
+    | dry run | `POST /api/diff` | nothing; returns the lock as `revision` (helm revision, or LLMService `metadata.generation`) to assert |
     | install | `POST /api/install` | the release (helm or LLMService) |
-    | upgrade | `POST /api/apply` with `expectRevision` | the release |
+    | upgrade | `POST /api/apply` with `expectRevision` (helm revision, or LLMService `metadata.generation`) | the release |
     | roll back | `POST /api/releases/{ns}/{release}/rollback` | the release |
 
     ## Authentication
@@ -49,7 +49,7 @@ info:
     | 401 | not logged in |
     | 403 | read-only swissd (`server.allowDeploy` off), or swissd cannot write |
     | 404 | no such model, variant, plan, release or revision |
-    | 409 | the cluster moved or refuses: release exists / is missing / is pending, `expectRevision` stale, install method mismatch |
+    | 409 | the cluster moved or refuses: release exists / is missing / is pending or applying, `expectRevision` stale, install method mismatch |
     | 412 | the release has no reachable entrypoint (probe, chat) |
     | 502 | a dependency failed: the Kubernetes API, the catalog, the chart registry, the SLO server |
     | 503 | not available on this swissd: no database, SLO server not ready |
@@ -832,7 +832,10 @@ paths:
       description: |
         `helmfile diff` of a plan against the live release. Send a stored
         `planHash`, or a `PlanRequest` to compose and diff in one call.
-        Pass the returned `revision` as `expectRevision` to apply.
+        Pass the returned `revision` (helm revision, or LLMService
+        `metadata.generation`) as `expectRevision` to apply. Annotation-only
+        changes do not bump `metadata.generation`, so they are intentionally
+        outside this lock.
       operationId: diff
       requestBody:
         required: true
@@ -896,8 +899,10 @@ paths:
       summary: Upgrade a release
       description: |
         Applies a stored plan to an existing release, on the backend that owns
-        it. `expectRevision` is the optimistic lock from the dry run; 409 when
-        the release moved. Naming the other `applyWith` is a 409.
+        it. `expectRevision` is the lock from the dry run (`DiffResult.revision`:
+        the live helm revision, or an LLMService's `metadata.generation`). 409
+        when it has moved. Omitted asserts nothing. Naming the other `applyWith`
+        is a 409. `forceConflicts` does not skip the lock or an in-progress release.
       operationId: apply
       requestBody:
         required: true
@@ -1183,7 +1188,12 @@ paths:
     post:
       tags: [releases]
       summary: Dry-run a rollback
-      description: Diffs the revision's archived plan against the live release. Pass `revision` as the rollback's `expectRevision`. only `skipSchemaValidation` is used in applyFlags.
+      description: |
+        Diffs the revision's archived plan against the live release. Pass
+        the returned `revision` (helm revision, or LLMService `metadata.generation`)
+        as the rollback's `expectRevision`. `toRevision` is the history
+        revision being restored, not the generation. Only
+        `skipSchemaValidation` is used in applyFlags.
       operationId: diffRevision
       parameters:
         - $ref: "#/components/parameters/namespace"
@@ -1222,7 +1232,9 @@ paths:
       summary: Roll back
       description: |
         Re-applies a revision's archived plan exactly as it ran, on the release's
-        own backend. `expectRevision` is required.
+        own backend. `toRevision` is a history revision, not `metadata.generation`.
+        `expectRevision` is required (helm's live revision, or an LLMService's
+        `metadata.generation` returned as `DiffResult.revision`).
       operationId: rollback
       parameters:
         - $ref: "#/components/parameters/namespace"
@@ -1236,7 +1248,7 @@ paths:
               required: [toRevision, expectRevision]
               properties:
                 toRevision: { type: integer, minimum: 1 }
-                expectRevision: { type: integer, minimum: 1, description: "The live revision you were looking at." }
+                expectRevision: { type: integer, minimum: 1, description: "Helm: the live helm revision you were looking at. LLMService: `metadata.generation` from the preview's `revision` field (not `status.helm.revision` or history revision)." }
                 note: { type: string }
                 applyFlags: { $ref: "#/components/schemas/ApplyFlags" }
       responses:
@@ -1525,14 +1537,15 @@ components:
     Conflict:
       description: |
         The cluster refuses: the release already exists (install) or does not
-        (apply), is pending or applying, moved past `expectRevision`, is an
-        external LLMService, is installed with the other method, or `llmsvc` is
-        unavailable here.
+        (apply), is pending or applying, moved past `expectRevision` (a helm
+        revision, or an LLMService generation), is an external LLMService, is
+        installed with the other method, or `llmsvc` is unavailable here.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
           examples:
             moved: { value: { error: "release moved from revision 9 to 1 since you looked; re-check it before applying" } }
+            generation: { value: { error: "release moved from generation 9 to 3 since you looked; re-check it before applying" } }
             exists: { value: { error: "release models/qwen already exists at revision 2: use `swiss apply` to upgrade it" } }
             method: { value: { error: "release models/qwen is installed with llmsvc, not helm: an existing install keeps its method" } }
     PreconditionFailed:
@@ -2114,7 +2127,7 @@ components:
         planHash: { type: string }
         changed: { type: boolean, description: "False means nothing would change; applying would write an empty revision." }
         output: { type: string, description: "helmfile diff output." }
-        revision: { type: integer, description: "The live revision; send as `expectRevision`. 0 when the release does not exist." }
+        revision: { type: integer, description: "Helm: the live revision. LLMService: `metadata.generation` (`status.helm.revision` is not the lock; annotation-only changes do not bump generation). Send as `expectRevision`. 0 when the release does not exist." }
         exists: { type: boolean, description: "False means install, true means apply." }
 
     ApplyRequest:
@@ -2122,7 +2135,7 @@ components:
       required: [planHash]
       properties:
         planHash: { type: string, description: "A plan stored by `POST /api/plans`." }
-        expectRevision: { type: integer, description: "The live revision the diff saw. Omitted asserts nothing." }
+        expectRevision: { type: integer, description: "The lock from the dry run (`DiffResult.revision`: the live helm revision, or an LLMService's `metadata.generation`). Omitted asserts nothing." }
         note: { type: string, description: "Why; recorded in the log and beside the release." }
         forceConflicts: { type: boolean, default: false, deprecated: true, description: "Use `applyFlags.forceConflicts`, which overrides this when sent." }
         applyFlags: { $ref: "#/components/schemas/ApplyFlags" }

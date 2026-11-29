@@ -817,7 +817,7 @@ func TestLLMUpgradeOfMissingService(t *testing.T) {
 	}
 }
 
-func TestLLMExpectRevisionConflict(t *testing.T) {
+func TestLLMExpectRevisionIsGeneration(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, true, backendLLMSVC)
 	hash := rig.storePlan(t, map[string]any{"release": llmRelease})
 	if code, out := post(t, rig.srv, "/api/install", map[string]any{"planHash": hash}); code != 200 {
@@ -830,12 +830,17 @@ func TestLLMExpectRevisionConflict(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("status %d %v", code, out)
 	}
-	want := "release moved from revision 9 to 1 since you looked; re-check it before applying"
-	if errText(out) != want {
+	want := "release moved from generation 9 to 1 since you looked; re-check it before applying"
+	if errText(out) != want || strings.Contains(errText(out), "helm rollback") {
 		t.Fatalf("got %q", errText(out))
 	}
 	if runs := rig.runs(t); len(runs) != 1 || runs[0].Action != "install" {
 		t.Fatalf("mismatch is not audited: %+v", runs)
+	}
+	// Omitting expectRevision asserts nothing.
+	code, out = post(t, rig.srv, "/api/apply", map[string]any{"planHash": next})
+	if code != 200 {
+		t.Fatalf("omitted expectRevision %d %v", code, out)
 	}
 }
 
@@ -856,8 +861,8 @@ func TestLLMApplyingIsRefused(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("status %d %v", code, out)
 	}
-	want := "release models/" + llmRelease + " is Applying: wait for it, or `helm rollback` first"
-	if errText(out) != want {
+	want := "release models/" + llmRelease + " is Applying: wait for the operator to finish"
+	if errText(out) != want || strings.Contains(errText(out), "helm rollback") {
 		t.Fatalf("got %q", errText(out))
 	}
 }
@@ -943,6 +948,8 @@ func TestLLMForceConflicts(t *testing.T) {
 
 func TestLLMRollback(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, true, backendLLMSVC)
+	bin, _ := recordHelmfile(t)
+	rig.s.cfg.Server.HelmBin, rig.s.cfg.Server.HelmfileBin = stubHelm(t, 0), bin
 	hash := rig.storePlan(t, map[string]any{"release": llmRelease})
 	if code, out := post(t, rig.srv, "/api/install", map[string]any{"planHash": hash}); code != 200 {
 		t.Fatalf("install %d %v", code, out)
@@ -950,7 +957,11 @@ func TestLLMRollback(t *testing.T) {
 	next := rig.storePlan(t, map[string]any{
 		"release": llmRelease, "overrides": map[string]any{"replicaCount": 7},
 	})
-	if code, out := post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectRevision": 1}); code != 200 {
+	code, diff := post(t, rig.srv, "/api/diff", map[string]any{"planHash": next})
+	if _, ok := diff["generation"]; ok || code != 200 || asNum(diff["revision"]) != 1 {
+		t.Fatalf("diff %d %v", code, diff)
+	}
+	if code, out := post(t, rig.srv, "/api/apply", map[string]any{"planHash": next, "expectRevision": asNum(diff["revision"])}); code != 200 {
 		t.Fatalf("apply %d %v", code, out)
 	}
 	_, mid := rig.mustGet(t, "models", llmRelease)
@@ -958,9 +969,24 @@ func TestLLMRollback(t *testing.T) {
 	if !strings.Contains(string(raw), "replicaCount") {
 		t.Fatalf("upgrade did not change the spec: %s", raw)
 	}
+	code, st := get(t, rig.srv, "/api/releases/models/"+llmRelease+"/status")
+	if _, ok := st["generation"]; ok || code != 200 || asNum(st["revision"]) != 2 {
+		t.Fatalf("status %d %v", code, st)
+	}
+	code, preview := post(t, rig.srv, "/api/releases/models/"+llmRelease+"/revisions/1/diff", map[string]any{})
+	gen := asNum(preview["revision"])
+	if _, ok := preview["generation"]; ok || code != 200 || gen < 2 {
+		t.Fatalf("revision diff %d %v", code, preview)
+	}
 
 	code, out := post(t, rig.srv, "/api/releases/models/"+llmRelease+"/rollback", map[string]any{
-		"toRevision": 1, "expectRevision": 2, "note": "back",
+		"toRevision": 1, "expectRevision": gen + 9, "note": "back",
+	})
+	if code != http.StatusConflict || !strings.Contains(errText(out), "moved from generation") || strings.Contains(errText(out), "helm rollback") {
+		t.Fatalf("stale rollback %d %v", code, out)
+	}
+	code, out = post(t, rig.srv, "/api/releases/models/"+llmRelease+"/rollback", map[string]any{
+		"toRevision": 1, "expectRevision": gen, "note": "back",
 	})
 	if code != 200 {
 		t.Fatalf("rollback %d %v", code, out)

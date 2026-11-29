@@ -37,6 +37,9 @@ type backend interface {
 
 // applyOpts is what an apply, install, or rollback asks of either backend.
 type applyOpts struct {
+	// ExpectRevision is the lock from the preview. Zero asserts nothing.
+	// Helm compares it to the live helm revision; llmsvc compares it to
+	// metadata.generation.
 	ExpectRevision       int
 	Action               string
 	Note                 string

@@ -25,6 +25,7 @@ import (
 	"github.com/modelsphere/swiss/internal/store"
 	"github.com/modelsphere/swiss/internal/values"
 	"gopkg.in/yaml.v3"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 type planRequest struct {
@@ -96,15 +97,12 @@ type planRequest struct {
 
 type applyRequest struct {
 	PlanHash string `json:"planHash"`
-	// ExpectRevision is the live helm revision the diff was computed against.
-	// It is the whole of the optimistic lock: the revision is helm's, held in
-	// the cluster, so two operators who diffed the same release cannot both
-	// apply. A version column in swissd's own database would have been a lock
-	// on a copy rather than on the thing being changed.
+	// ExpectRevision is the lock the diff handed back. Zero asserts nothing,
+	// which is what an apply that skipped the diff sends.
 	//
-	// Zero -- absent -- asserts nothing, which is what an apply that skipped the
-	// diff sends. The diff is optional, so the lock it carries is optional with
-	// it; the caller is giving up the concurrency check, not evading one.
+	// DiffResult.revision carries the live helm revision on helm, or
+	// metadata.generation on llmsvc. Annotation-only writes do not bump
+	// metadata.generation, so they are intentionally outside this lock.
 	ExpectRevision int `json:"expectRevision,omitempty"`
 	// Note is why this is being applied, in the operator's own words. Optional,
 	// recorded in the audit log and beside the release, and read by nothing --
@@ -816,7 +814,7 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	st, err := exec.Lookup(ctx, s.probe, p.Release.Namespace, p.Release.Name)
+	lock, err := s.previewLock(ctx, p.Release.Namespace, p.Release.Name)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -836,9 +834,43 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		"changed":  res.Changed,
 		"output":   res.Output,
 		// Carry these back so apply can assert nothing moved in between.
-		"revision": st.Revision,
-		"exists":   st.Exists,
+		"revision": lock.Revision,
+		"exists":   lock.Exists,
 	})
+}
+
+// previewLock is the concurrency token a diff hands back as revision.
+// Helm: the live helm revision.
+// LLMService: metadata.generation (status.helm.revision is not the lock).
+type previewLock struct {
+	Revision int
+	Exists   bool
+}
+
+func (s *Server) previewLock(ctx context.Context, namespace, name string) (previewLock, error) {
+	ns, err := s.resolveNamespace(ctx, namespace, name)
+	if err != nil {
+		return previewLock{}, err
+	}
+	b, _, err := s.backendFor(ctx, ns, name)
+	if err != nil {
+		return previewLock{}, err
+	}
+	if b != nil && b.Name() == backendLLMSVC {
+		u, err := s.llms.Get(ctx, ns, name)
+		if apierrors.IsNotFound(err) {
+			return previewLock{}, nil
+		}
+		if err != nil {
+			return previewLock{}, err
+		}
+		return previewLock{Revision: int(u.GetGeneration()), Exists: true}, nil
+	}
+	st, err := exec.Lookup(ctx, s.probe, ns, name)
+	if err != nil {
+		return previewLock{}, err
+	}
+	return previewLock{Revision: st.Revision, Exists: st.Exists}, nil
 }
 
 func (s *Server) handleApply(mode exec.Mode) http.HandlerFunc {

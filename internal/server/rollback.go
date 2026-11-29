@@ -16,12 +16,15 @@ import (
 )
 
 type rollbackRequest struct {
-	// ToRevision is the revision whose plan to re-apply.
+	// ToRevision is the history revision whose plan to re-apply. It selects a
+	// status.history entry, keyed by helm revision, not by metadata.generation.
 	ToRevision int `json:"toRevision"`
-	// ExpectRevision is what the caller last saw live. A rollback runs when
-	// something is already wrong, which is exactly when a second operator is
-	// likely to be acting on the same release -- so it asserts that nothing
-	// moved rather than silently overwriting whatever landed in between.
+	// ExpectRevision is the lock the preview handed back (required). A rollback
+	// runs when something is already wrong, which is exactly when a second
+	// operator is likely to be acting on the same release -- so it asserts that
+	// nothing moved rather than silently overwriting whatever landed in between.
+	// Helm compares it to the live helm revision; LLMService compares it to
+	// metadata.generation (returned as DiffResult.revision).
 	ExpectRevision int `json:"expectRevision"`
 	// Note is why the release is going back, in the operator's own words. A
 	// rollback is the operation whose reason is least recoverable from the
@@ -135,15 +138,24 @@ func (s *Server) handleRevisionPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "revision must be a number")
 		return
 	}
-	// The live revision has no archive: its plan is the one beside the release,
-	// and it is archived only when the next apply overwrites it.
-	if st, err := exec.Lookup(ctx, s.probe, ns, release); err == nil && st.Exists && st.Revision == rev {
-		if p, err := s.currentPlan(ctx, ns, release); err == nil {
-			writeJSON(w, http.StatusOK, p)
-			return
+	b, err := s.readBackend(ctx, ns, release)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	// The live helm revision has no archive: its plan is the one beside the
+	// release, and it is archived only when the next apply overwrites it.
+	// On llmsvc every successful revision is archived in status.history; reading
+	// the live spec here would return an unapplied or edited spec.
+	if b.Name() != backendLLMSVC {
+		if st, err := exec.Lookup(ctx, s.probe, ns, release); err == nil && st.Exists && st.Revision == rev {
+			if p, err := b.Current(ctx, ns, release); err == nil {
+				writeJSON(w, http.StatusOK, p)
+				return
+			}
 		}
 	}
-	p, err := s.archivedPlan(ctx, ns, release, rev)
+	p, err := b.Archived(ctx, ns, release, rev)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -152,9 +164,10 @@ func (s *Server) handleRevisionPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRevisionDiff renders what rolling back to a revision would change,
-// against the release as it is now. Optional, like every other diff here -- and
-// like every other diff it carries back the live revision it saw, which is what
-// a rollback then asserts has not moved.
+// against the release as it is now. Optional, like every other diff here, and
+// like every other diff it carries back the concurrency token it saw as
+// revision (the live helm revision on helm, or metadata.generation on llmsvc).
+// toRevision remains the status.history helm revision.
 func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextWithTimeout(r, 5*time.Minute)
 	defer cancel()
@@ -178,7 +191,7 @@ func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	st, err := exec.Lookup(ctx, s.probe, ns, release)
+	lock, err := s.previewLock(ctx, ns, release)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -202,8 +215,8 @@ func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 		"changed":    res.Changed,
 		"output":     res.Output,
 		// Carry these back so the rollback can assert nothing moved in between.
-		"revision": st.Revision,
-		"exists":   st.Exists,
+		"revision": lock.Revision,
+		"exists":   lock.Exists,
 	})
 }
 

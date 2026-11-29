@@ -241,12 +241,13 @@ func (s *Server) autoscaleLive(ctx context.Context, ns, release, backend string,
 			return live, 0, err
 		}
 		live.LLMGeneration = u.GetGeneration()
+		// metadata.generation is the llmsvc apply lock.
+		rev = int(u.GetGeneration())
 		if obj.Status != nil {
 			live.LLMPhase = obj.Status.Phase
 			live.LLMObservedGeneration = obj.Status.ObservedGeneration
 			if obj.Status.Helm != nil {
 				live.HelmStatus = obj.Status.Helm.Status
-				rev = int(obj.Status.Helm.Revision)
 			}
 		}
 		// A deletionTimestamp or status.phase Deleting is the operator tearing
