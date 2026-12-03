@@ -1,0 +1,31 @@
+name: one-catalog
+description: one catalog with aggregate=true uses the aggregated shape
+query: /api/catalog?aggregate=true
+catalogs:
+  - name: only
+    schema: v1
+    site: https://only.example
+    models:
+      - name: qwen
+        hf: org/qwen
+        defaultVariant: tp1
+        variants:
+          - id: tp1
+            version: "1.2.0"
+            digest: sha256:one
+expected:
+  status: 200
+  shape: aggregate
+  catalogs:
+    - name: only
+      schema: v1
+      site: https://only.example
+  models:
+    - name: qwen
+      hf: org/qwen
+      defaultVariant: tp1
+      variants:
+        - id: tp1
+          catalog: only
+          version: "1.2.0"
+          digest: sha256:one

@@ -1,0 +1,34 @@
+name: named-catalog
+description: catalog query selects one catalog and its variants have no catalog field
+query: /api/catalog?catalog=internal
+catalogs:
+  - name: public
+    schema: v1
+    models:
+      - name: public-model
+        hf: org/public
+        defaultVariant: p
+        variants:
+          - id: p
+  - name: internal
+    schema: v2
+    site: https://internal.example
+    models:
+      - name: internal-model
+        hf: org/internal
+        defaultVariant: i
+        variants:
+          - id: i
+expected:
+  status: 200
+  shape: single
+  name: internal
+  schema: v2
+  site: https://internal.example
+  index: false
+  models:
+    - name: internal-model
+      hf: org/internal
+      defaultVariant: i
+      variants:
+        - id: i

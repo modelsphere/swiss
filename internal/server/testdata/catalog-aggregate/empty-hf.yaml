@@ -1,0 +1,65 @@
+name: empty-hf
+description: empty source.hf does not merge across catalogs or names
+query: /api/catalog?aggregate=true
+catalogs:
+  - name: alpha
+    schema: v2
+    models:
+      - name: bare
+        displayName: alpha bare
+        defaultVariant: a1
+        variants:
+          - id: a1
+      - name: other
+        displayName: alpha other
+        defaultVariant: o1
+        variants:
+          - id: o1
+  - name: beta
+    schema: v2
+    models:
+      - name: bare
+        displayName: beta bare
+        defaultVariant: b1
+        variants:
+          - id: b1
+      - name: weighted
+        displayName: beta weighted
+        hf: org/weighted
+        defaultVariant: w1
+        variants:
+          - id: w1
+expected:
+  status: 200
+  shape: aggregate
+  catalogs:
+    - name: alpha
+      schema: v2
+    - name: beta
+      schema: v2
+  models:
+    - name: bare
+      displayName: alpha bare
+      defaultVariant: a1
+      variants:
+        - id: a1
+          catalog: alpha
+    - name: other
+      displayName: alpha other
+      defaultVariant: o1
+      variants:
+        - id: o1
+          catalog: alpha
+    - name: bare
+      displayName: beta bare
+      defaultVariant: b1
+      variants:
+        - id: b1
+          catalog: beta
+    - name: weighted
+      displayName: beta weighted
+      hf: org/weighted
+      defaultVariant: w1
+      variants:
+        - id: w1
+          catalog: beta
