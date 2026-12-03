@@ -80,6 +80,10 @@ type ModelVariant struct {
 	ServedName string `json:"servedName,omitempty"`
 	Deprecated any    `json:"deprecated,omitempty"`
 	Replaces   string `json:"replaces,omitempty"`
+	// Catalog is the site catalog this variant was listed from. Set on an
+	// aggregated listing only; empty stays omitted so one catalog's response
+	// is unchanged.
+	Catalog string `json:"catalog,omitempty"`
 }
 
 // Tuning is a measured result: a tuned variant against a baseline, each at the

@@ -454,30 +454,25 @@ paths:
     get:
       tags: [catalog]
       summary: List models
-      description: The index only, one fetch whatever the size. `models` has the same shape for either schema.
+      description: |
+        The index only, one fetch per catalog. Without `aggregate`, one catalog:
+        `?catalog`, or the only catalog, or the default. `aggregate=true` lists
+        every configured catalog. Any other `aggregate` value, or `catalog` set
+        beside it, is 400. One catalog that cannot be opened fails the whole
+        aggregate with 502.
       operationId: getCatalog
       parameters:
         - $ref: "#/components/parameters/catalog"
+        - $ref: "#/components/parameters/aggregate"
       responses:
         "200":
-          description: The catalog.
+          description: One catalog, or every catalog when `aggregate=true`.
           content:
             application/json:
               schema:
-                type: object
-                required: [name, ref, source, schema, models]
-                properties:
-                  name: { type: string, description: "The site's name for this catalog." }
-                  ref: { type: string, description: "The commit the index was read at." }
-                  source: { type: string, description: "The location a plan records." }
-                  schema: { $ref: "#/components/schemas/CatalogSchema" }
-                  site: { type: string, description: "Where the catalog's own site is published; empty when none." }
-                  models:
-                    type: array
-                    items: { $ref: "#/components/schemas/CatalogModel" }
-                  index:
-                    type: object
-                    description: Legacy, v1 only. The raw index.json.
+                oneOf:
+                  - $ref: "#/components/schemas/CatalogListing"
+                  - $ref: "#/components/schemas/AggregatedCatalog"
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "502": { $ref: "#/components/responses/BadGateway" }
@@ -1469,6 +1464,11 @@ components:
       in: query
       description: The site's catalog name. Optional with one catalog or a default.
       schema: { type: string }
+    aggregate:
+      name: aggregate
+      in: query
+      description: "`true` lists every configured catalog. Refused unless the value is exactly `true`, and refused together with `catalog`."
+      schema: { type: string }
     model:
       name: model
       in: path
@@ -1919,6 +1919,7 @@ components:
         servedName: { type: string }
         deprecated: { description: "`true`, or the reason." , type: [boolean, string] }
         replaces: { type: string }
+        catalog: { type: string, description: "Aggregated listing only: the site's catalog name. Omitted when one catalog is listed." }
 
     CatalogModel:
       type: object
@@ -1934,7 +1935,7 @@ components:
           type: object
           required: [hf]
           properties:
-            hf: { type: string, description: "The Hugging Face repo; the model's identity across catalogs." }
+            hf: { type: string, description: "Repo id. The same non-empty value is one model across an aggregated listing; empty is not merged." }
             revision: { type: string }
             sizeGiB: { type: number }
         defaultVariant: { type: string }
@@ -1958,6 +1959,48 @@ components:
                     name: { type: string }
                     uplift: { type: number }
               report: { type: string }
+
+    CatalogListing:
+      type: object
+      description: One catalog. `index` is legacy, v1 only.
+      required: [name, ref, source, schema, models]
+      properties:
+        name: { type: string, description: "The site's name for this catalog." }
+        ref: { type: string, description: "The commit the index was read at." }
+        source: { type: string, description: "The location a plan records." }
+        schema: { $ref: "#/components/schemas/CatalogSchema" }
+        site: { type: string, description: "Where the catalog's own site is published; empty when none." }
+        models:
+          type: array
+          items: { $ref: "#/components/schemas/CatalogModel" }
+        index:
+          type: object
+          description: Legacy, v1 only. The raw index.json.
+
+    AggregatedCatalog:
+      type: object
+      description: |
+        Every configured catalog, in profile order. Models that share a non-empty
+        `source.hf` are one entry: model fields come from the first catalog,
+        tuning lists are concatenated, and each variant carries `catalog`. An
+        empty `source.hf` stays its own entry, keyed by catalog and model name.
+        No single-catalog fields at the top, and no v1 `index`.
+      required: [catalogs, models]
+      properties:
+        catalogs:
+          type: array
+          items:
+            type: object
+            required: [name, ref, source, schema]
+            properties:
+              name: { type: string, description: "The site's name for this catalog." }
+              ref: { type: string }
+              source: { type: string }
+              schema: { $ref: "#/components/schemas/CatalogSchema" }
+              site: { type: string }
+        models:
+          type: array
+          items: { $ref: "#/components/schemas/CatalogModel" }
 
     VariantRef:
       type: object

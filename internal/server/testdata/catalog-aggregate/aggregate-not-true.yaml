@@ -1,0 +1,16 @@
+name: aggregate-not-true
+description: aggregate other than true is 400
+query: /api/catalog?aggregate=TRUE
+catalogs:
+  - name: only
+    schema: v2
+    models:
+      - name: m
+        hf: org/m
+        defaultVariant: v
+        variants:
+          - id: v
+expected:
+  status: 400
+  error: 'aggregate must be "true"'
+  exact: true

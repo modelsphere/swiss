@@ -220,6 +220,16 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextWithTimeout(r, 20*time.Second)
 	defer cancel()
+	// aggregate=true is every configured catalog. Anything else, or a catalog
+	// beside it, is a bad request: there is no subset of that list.
+	if err := aggregateQuery(r); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if r.URL.Query().Has("aggregate") {
+		s.handleCatalogAggregate(ctx, w)
+		return
+	}
 	c, repo, ok := s.catalogFor(ctx, w, r)
 	if !ok {
 		return
