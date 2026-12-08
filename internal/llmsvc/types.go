@@ -41,6 +41,8 @@ const (
 	AnnCatalogSchema = SwissAnnotationPrefix + "catalog-schema"
 	AnnEntryDigest   = SwissAnnotationPrefix + "entry-digest"
 	AnnProfile       = SwissAnnotationPrefix + "profile"
+	AnnModelAffinity = SwissAnnotationPrefix + "model-affinity"
+	AnnModelLabel    = SwissAnnotationPrefix + "model-label"
 	AnnAction        = SwissAnnotationPrefix + "action"
 	AnnNote          = SwissAnnotationPrefix + "note"
 	// AnnInputs is the one client-owned annotation swiss stores. The value is

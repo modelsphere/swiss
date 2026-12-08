@@ -96,6 +96,12 @@ model:
   # catalog will not keep up with it. {{hf}}, {{org}}, {{name}} and {{model}}
   # expand.
   pathTemplate: /mnt/disk0/models/{{name}}
+  # Node labels written by model-store: required enforces ready weights,
+  # preferred gives ready weights weight 100; off or omitted disables it.
+  # affinity: required
+  # labelPrefix: model.modelsphere.dev
+  # Match model-store roots. Omitted derives the static parent of pathTemplate.
+  # rootDirs: [/mnt/disk0/models]
 
 cache:
   # Off emits nothing under cache: -- the section does not exist in every chart

@@ -616,3 +616,28 @@ func layerNames(t *testing.T, u *unstructured.Unstructured) []string {
 	}
 	return names
 }
+
+func TestModelPlacementRoundTrip(t *testing.T) {
+	for _, mode := range []string{"required", "preferred"} {
+		p := realistic(t)
+		hash := p.Hash
+		p.ModelPlacement = &plan.ModelPlacement{Mode: mode, LabelKey: "model.modelsphere.dev/qwen"}
+		if err := p.ComputeHash(); err != nil {
+			t.Fatal(err)
+		}
+		if p.Hash != hash {
+			t.Fatal("placement ownership must not change rendered hash")
+		}
+		u, err := FromPlan(p, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := ToPlan(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(back.ModelPlacement, p.ModelPlacement) {
+			t.Fatalf("got %+v, want %+v", back.ModelPlacement, p.ModelPlacement)
+		}
+	}
+}

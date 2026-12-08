@@ -39,6 +39,9 @@ type Plan struct {
 	// are two of these documents.
 	Layers map[string]values.Tree `json:"layers,omitempty"`
 
+	// ModelPlacement identifies generated constraints for cleanup when recomposing a release.
+	ModelPlacement *ModelPlacement `json:"modelPlacement,omitempty"`
+
 	// CreateNamespace passes --create-namespace to helm.
 	//
 	// Deprecated: an install's exec.ApplyOptions.CreateNamespace does the same
@@ -63,6 +66,11 @@ type Plan struct {
 	// Hash covers release identity, chart, and the composed values. Two plans
 	// with one hash render the same thing.
 	Hash string `json:"hash"`
+}
+
+type ModelPlacement struct {
+	Mode     string `json:"mode"`
+	LabelKey string `json:"labelKey"`
 }
 
 type Release struct {

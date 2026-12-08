@@ -90,6 +90,10 @@ func annotations(p *plan.Plan, action, note string) map[string]string {
 	put(AnnCatalogSchema, catalogSchema(p))
 	put(AnnEntryDigest, p.Source.Digest)
 	put(AnnProfile, p.Profile)
+	if p.ModelPlacement != nil {
+		put(AnnModelAffinity, p.ModelPlacement.Mode)
+		put(AnnModelLabel, p.ModelPlacement.LabelKey)
+	}
 	put(AnnAction, action)
 	put(AnnNote, note)
 	if len(ann) == 0 {
@@ -175,6 +179,9 @@ func ToPlan(u *unstructured.Unstructured) (*plan.Plan, error) {
 		},
 		Profile: ann[AnnProfile],
 		Layers:  layers,
+	}
+	if mode, key := ann[AnnModelAffinity], ann[AnnModelLabel]; key != "" && (mode == "required" || mode == "preferred") {
+		p.ModelPlacement = &plan.ModelPlacement{Mode: mode, LabelKey: key}
 	}
 	if m := obj.Spec.Model; m != nil {
 		p.Source.Model = m.Name

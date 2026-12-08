@@ -21,6 +21,7 @@ import (
 	"github.com/modelsphere/swiss/internal/exec"
 	"github.com/modelsphere/swiss/internal/gpu"
 	"github.com/modelsphere/swiss/internal/llmsvc"
+	"github.com/modelsphere/swiss/internal/modelkey"
 	"github.com/modelsphere/swiss/internal/plan"
 	"github.com/modelsphere/swiss/internal/store"
 	"github.com/modelsphere/swiss/internal/values"
@@ -47,8 +48,9 @@ type planRequest struct {
 	// key off, and LocalPath overrides the site's path template. Both are form
 	// values; they are named here rather than left to Overrides because a
 	// deploy form should not have to know the key path.
-	ServiceID string `json:"serviceId,omitempty"`
-	LocalPath string `json:"localPath,omitempty"`
+	ServiceID     string `json:"serviceId,omitempty"`
+	LocalPath     string `json:"localPath,omitempty"`
+	ModelAffinity string `json:"modelAffinity,omitempty"`
 	// GPUProducts narrows the deploy to these accelerator products, any one of
 	// which will do. Named here rather than left to Overrides because the node
 	// label they match on depends on the variant's vendor, which is the
@@ -178,6 +180,11 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, error) {
+	switch req.ModelAffinity {
+	case "", "off", "required", "preferred":
+	default:
+		return nil, fmt.Errorf("modelAffinity %q is not off, required or preferred", req.ModelAffinity)
+	}
 	if err := llmsvc.CheckAdditionalAnnotations(req.AdditionalAnnotations); err != nil {
 		return nil, err
 	}
@@ -309,22 +316,59 @@ func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, erro
 		}
 	}
 
+	affinity := req.ModelAffinity
+	if affinity == "" {
+		affinity = prof.Model.Affinity
+	}
+	var modelTerms, modelPreferred []any
+	var modelLabel string
+	if affinity == "required" || affinity == "preferred" {
+		localPath, set := values.Get(overrides, "model.localPath")
+		if !set {
+			if resolved.Source.HF != "" {
+				localPath, err = prof.LocalPath(resolved.Source.HF, resolved.Model)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				localPath, _ = values.Get(v.Values, "model.localPath")
+			}
+		}
+		path, ok := localPath.(string)
+		if !ok {
+			return nil, fmt.Errorf("model affinity requires a string model.localPath")
+		}
+		key, _, _, mapped := modelkey.FromLocalPath(path, prof.Model.ModelRootDirs())
+		if path == "" || !mapped {
+			return nil, fmt.Errorf("model affinity cannot map localPath %q to model.rootDirs %v", path, prof.Model.ModelRootDirs())
+		}
+		modelLabel = modelkey.FullKey(prof.Model.LabelPrefix, key)
+		term := values.Tree{"matchExpressions": []any{inExpr(modelLabel, []any{"ready"})}}
+		if affinity == "required" {
+			modelTerms = []any{term}
+		} else {
+			modelPreferred = []any{values.Tree{"weight": 100, "preference": term}}
+		}
+	}
+
 	p, err := compose.Compose(compose.Input{
-		Catalog:              cat.Source(),
-		CatalogName:          repo.Name,
-		Ref:                  cat.Ref(),
-		Schema:               cat.Schema(),
-		Resolved:             resolved,
-		ChartVersion:         chartVersion,
-		Profile:              *prof,
-		Release:              release,
-		Namespace:            req.Namespace,
-		Overrides:            overrides,
-		Edits:                edits,
-		CreateNamespace:      req.CreateNamespace,
-		Autoscale:            req.autoscale,
-		GPUResource:          gpuRes,
-		GPUNodeSelectorTerms: catalogTerms,
+		Catalog:                cat.Source(),
+		CatalogName:            repo.Name,
+		Ref:                    cat.Ref(),
+		Schema:                 cat.Schema(),
+		Resolved:               resolved,
+		ChartVersion:           chartVersion,
+		Profile:                *prof,
+		Release:                release,
+		Namespace:              req.Namespace,
+		Overrides:              overrides,
+		Edits:                  edits,
+		CreateNamespace:        req.CreateNamespace,
+		Autoscale:              req.autoscale,
+		GPUResource:            gpuRes,
+		GPUNodeSelectorTerms:   catalogTerms,
+		ModelNodeSelectorTerms: modelTerms,
+		ModelPreferredTerms:    modelPreferred,
 	})
 	if err != nil {
 		return nil, err
@@ -340,6 +384,12 @@ func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, erro
 		}
 	}
 	p.AdditionalAnnotations = maps.Clone(req.AdditionalAnnotations)
+	if modelLabel != "" {
+		p.ModelPlacement = &plan.ModelPlacement{Mode: affinity, LabelKey: modelLabel}
+		if warning := s.modelPreflight(ctx, modelLabel, gpus, gpuRes, products, asked || v.Requires.GPUs > 0, v.Requires.NodesOrDefault()); warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
 	p.Warnings = warnings
 	return p, nil
 }
@@ -369,18 +419,28 @@ func (s *Server) carryForward(ctx context.Context, req planRequest) (planRequest
 	case ownErr != nil || own.Name != catalogName:
 		movedFrom = prev
 	}
+	form := prev.Layers[values.LayerForm]
+	if len(req.Overrides) > 0 {
+		form = req.Overrides
+	}
+	form, err = withoutModelPlacement(form, prev.ModelPlacement)
+	if err != nil {
+		return req, err
+	}
 	out := planRequest{
-		Catalog:      catalogName,
-		Model:        prev.Source.Model,
-		Version:      req.Version,
-		Variant:      prev.Source.Variant,
-		Release:      prev.Release.Name,
-		Namespace:    prev.Release.Namespace,
-		Overrides:    prev.Layers[values.LayerForm],
-		ChartVersion: req.ChartVersion,
-		runningChart: prev.Chart,
-		movedFrom:    movedFrom,
-		GPUResource:  req.GPUResource,
+		Catalog:       catalogName,
+		Model:         prev.Source.Model,
+		Version:       req.Version,
+		Variant:       prev.Source.Variant,
+		Release:       prev.Release.Name,
+		Namespace:     prev.Release.Namespace,
+		Overrides:     form,
+		ChartVersion:  req.ChartVersion,
+		runningChart:  prev.Chart,
+		movedFrom:     movedFrom,
+		GPUResource:   req.GPUResource,
+		ModelAffinity: req.ModelAffinity,
+		LocalPath:     req.LocalPath,
 	}
 	if req.AdditionalAnnotations == nil {
 		out.AdditionalAnnotations = prev.AdditionalAnnotations
@@ -410,7 +470,6 @@ func (s *Server) carryForward(ctx context.Context, req planRequest) (planRequest
 		}
 		return s.withAutoscale(prev, out), nil
 	}
-	out.Overrides = req.Overrides
 	out.EditsYAML = req.EditsYAML
 	// The replaced form layer drops serviceId; keep the deployed one.
 	out.ServiceID = serviceIDOf(prev)

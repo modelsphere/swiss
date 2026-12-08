@@ -812,3 +812,78 @@ func TestLLMIsNotToldAPublicURL(t *testing.T) {
 		t.Fatalf("an LLM plan must carry no modelRoute.url, got %v", v)
 	}
 }
+
+func TestModelRequiredAffinityCombinesEffectiveTerms(t *testing.T) {
+	term := func(key, value string) any {
+		return values.Tree{"matchExpressions": []any{values.Tree{"key": key, "operator": "In", "values": []any{value}}}}
+	}
+	for _, layer := range []string{"catalog", "site", "form"} {
+		t.Run(layer, func(t *testing.T) {
+			in := testInput()
+			existing := []any{term("zone", "a"), term("zone", "b")}
+			tree := values.Tree{}
+			if err := values.Set(tree, requiredNodeTerms, existing); err != nil {
+				t.Fatal(err)
+			}
+			switch layer {
+			case "catalog":
+				values.Merge(in.Resolved.Variant.Values, tree, "", nil)
+			case "site":
+				in.Profile.Extra = tree
+			case "form":
+				in.Overrides = tree
+			}
+			in.GPUNodeSelectorTerms = []any{term("gpu", "h100")}
+			in.ModelNodeSelectorTerms = []any{term("model.modelsphere.dev/qwen", "ready"), term("model.modelsphere.dev/other", "ready")}
+			p, err := Compose(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := existing
+			if layer == "form" {
+				want = AndTerms(want, in.GPUNodeSelectorTerms)
+			}
+			want = AndTerms(want, in.ModelNodeSelectorTerms)
+			got, _ := values.Get(p.Values(), requiredNodeTerms)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %#v, want %#v", got, want)
+			}
+			if len(got.([]any)) != 4 {
+				t.Fatal("expected Cartesian AND of both OR lists")
+			}
+		})
+	}
+}
+
+func TestModelPreferredAffinityAppendsEffectiveRules(t *testing.T) {
+	const path = "affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution"
+	for _, layer := range []string{"catalog", "site", "form", "none"} {
+		t.Run(layer, func(t *testing.T) {
+			in := testInput()
+			have := []any{values.Tree{"weight": 20, "preference": values.Tree{"matchExpressions": []any{values.Tree{"key": "zone", "operator": "In", "values": []any{"a"}}}}}}
+			tree := values.Tree{}
+			if err := values.Set(tree, path, have); err != nil {
+				t.Fatal(err)
+			}
+			switch layer {
+			case "catalog":
+				values.Merge(in.Resolved.Variant.Values, tree, "", nil)
+			case "site":
+				in.Profile.Extra = tree
+			case "form":
+				in.Overrides = tree
+			case "none":
+				have = nil
+			}
+			in.ModelPreferredTerms = []any{values.Tree{"weight": 100, "preference": values.Tree{"matchExpressions": []any{values.Tree{"key": "model.modelsphere.dev/qwen", "operator": "In", "values": []any{"ready"}}}}}}
+			p, err := Compose(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := values.Get(p.Values(), path)
+			if want := append(have, in.ModelPreferredTerms...); !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %#v want %#v", got, want)
+			}
+		})
+	}
+}

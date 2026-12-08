@@ -170,7 +170,45 @@ flowchart TD
 ### Out of scope
 
 - Tolerations are not derived here.
-- Extra node affinity from the deploy request, beyond the product pin, is future work.
+- General placement capacity and taint simulation are not part of GPU product matching.
+
+## Model availability placement
+
+Model-store labels nodes that hold ready weights; swiss uses the same path encoding to keep hostPath workloads near those weights.
+
+| Input | Meaning |
+| --- | --- |
+| profile `model.affinity` | Empty or `off` preserves existing placement; `required` enforces availability; `preferred` adds weight 100. |
+| request `modelAffinity` | Empty inherits the profile; `off`, `required` or `preferred` overrides it. Unknown modes fail validation. |
+| profile `model.labelPrefix` | Defaults to `model.modelsphere.dev`, matching model-store. |
+| profile `model.rootDirs` | Model-store roots; omitted uses the static parent before the first `{{` in `pathTemplate`. Explicit roots support irregular paths and multiple disks. |
+
+```text
+request localPath -> overrides model.localPath -> profile LocalPath
+                              |
+                 longest matching model root
+                              |
+              modelkey.FromLocalPath -> <prefix>/<encoded-relative-path> In [ready]
+                              |
+       required: AND effective catalog/site/GPU/form terms
+       preferred: append to effective preferred terms, weight 100
+                              |
+          plan -> Kubernetes scheduler; manual edits remain the final layer
+```
+
+- `internal/modelkey` shares model-store's encoding, including the hash for nested or invalid label names. The template's model id alone is not the label key.
+- Enabled affinity rejects paths outside the configured roots. `off` permits an intentional manual placement instead.
+- Plan creation with a Kubernetes client lists model-ready Nodes and counts only Ready, schedulable nodes matching applicable GPU product labels, including profile aliases. Fewer than `requires.nodes` (default 1), zero matches or a list failure adds a warning. This is an availability hint, not a capacity or taint simulation.
+- Plans record generated rule ownership as optional `modelPlacement` metadata; Helm plan files preserve it, and LLMServices carry it in `swiss.modelsphere.dev/model-affinity` and `swiss.modelsphere.dev/model-label` annotations. Recomposing removes the prior generated pin from carried or echoed form rules before applying the new mode/path, preserving other constraints.
+- Offline composition emits affinity without querying nodes. `reuseSource` keeps its existing live-source behavior; it does not regenerate placement.
+
+### Configure and verify
+
+1. Set `model.affinity: required` and roots matching model-store in the site profile.
+2. Submit `POST /api/plans` with `{ "model": "<catalog-model>", "modelAffinity": "preferred" }` to prefer ready weights for that plan.
+3. Inspect the response's values layers for `affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution` and `warnings` for availability. A missing label or failed Nodes list leaves the plan usable with a warning; restore ready weights or node-list permissions and compose again to refresh the check.
+
+Verify encoding, profile roots, rule composition and preflight with `go test ./internal/modelkey ./internal/site ./internal/compose ./internal/server -run 'Test(Model|Encode|FromLocalPath|SplitFullKey)'`.
 
 ## Catalog
 

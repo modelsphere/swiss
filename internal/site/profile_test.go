@@ -436,3 +436,54 @@ func TestPDScale(t *testing.T) {
 		}
 	}
 }
+
+func TestModelAffinityProfile(t *testing.T) {
+	for _, mode := range []string{"", "off", "required", "preferred", "invalid"} {
+		p, err := Parse([]byte("name: test\nmodel:\n  pathTemplate: /models/{{name}}\n  affinity: \""+mode+"\"\nnodes:\n  gpus: []\n"), "test")
+		if mode == "invalid" {
+			if err == nil || !strings.Contains(err.Error(), "model.affinity") {
+				t.Fatalf("want affinity validation, got %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Model.Affinity != mode || p.Model.LabelPrefix != "model.modelsphere.dev" {
+			t.Fatalf("model = %+v", p.Model)
+		}
+	}
+	p, err := Parse([]byte("name: test\nmodel:\n  pathTemplate: /models/{{name}}\n  affinity: preferred\n  labelPrefix: weights.example.com\n  rootDirs: [/models, /other]\nnodes:\n  gpus: []\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(p.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"affinity":"preferred"`, `"labelPrefix":"weights.example.com"`, `"rootDirs":["/models","/other"]`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("missing %s in %s", want, raw)
+		}
+	}
+}
+
+func TestModelRootDirs(t *testing.T) {
+	for _, tc := range []struct {
+		template string
+		roots    []string
+		want     string
+	}{
+		{"/mnt/disk0/models/{{name}}", nil, "/mnt/disk0/models"},
+		{"/mnt/disk0/models/{{org}}/{{name}}", nil, "/mnt/disk0/models"},
+		{"/models/model-{{name}}", nil, "/models"},
+		{"/models/fixed", nil, "/models"},
+		{"{{name}}", nil, ""},
+		{"/models/{{name}}", []string{"/weights", "/other"}, "/weights,/other"},
+	} {
+		got := (ModelPaths{PathTemplate: tc.template, RootDirs: tc.roots}).ModelRootDirs()
+		if strings.Join(got, ",") != tc.want {
+			t.Errorf("%q roots %v: got %v, want %s", tc.template, tc.roots, got, tc.want)
+		}
+	}
+}

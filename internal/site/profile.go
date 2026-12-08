@@ -8,11 +8,13 @@ package site
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/modelsphere/swiss/internal/catalog"
 	"github.com/modelsphere/swiss/internal/gpu"
+	"github.com/modelsphere/swiss/internal/modelkey"
 	"github.com/modelsphere/swiss/internal/values"
 	"gopkg.in/yaml.v3"
 )
@@ -132,6 +134,9 @@ type Registry struct {
 }
 
 type ModelPaths struct {
+	Affinity    string   `yaml:"affinity,omitempty" json:"affinity,omitempty"`
+	LabelPrefix string   `yaml:"labelPrefix,omitempty" json:"labelPrefix,omitempty"`
+	RootDirs    []string `yaml:"rootDirs,omitempty" json:"rootDirs,omitempty"`
 	// PathTemplate builds model.localPath from the catalog's source.hf.
 	// {{hf}} is the full repo id, {{org}} and {{name}} its halves, {{model}} the
 	// catalog entry name. A template rather than a per-model table: a site that
@@ -141,6 +146,22 @@ type ModelPaths struct {
 	// the template says. Real layouts are not uniform; a template with no escape
 	// hatch just means the first irregular model cannot be deployed at all.
 	Overrides map[string]string `yaml:"overrides,omitempty" json:"overrides,omitempty"`
+}
+
+// ModelRootDirs returns explicit model-store roots or the template's static parent.
+func (m ModelPaths) ModelRootDirs() []string {
+	if len(m.RootDirs) > 0 {
+		return m.RootDirs
+	}
+	prefix, _, _ := strings.Cut(m.PathTemplate, "{{")
+	if prefix == "" {
+		return nil
+	}
+	root := filepath.Dir(prefix)
+	if root == "." {
+		return nil
+	}
+	return []string{root}
 }
 
 type Cache struct {
@@ -446,6 +467,14 @@ func Parse(raw []byte, origin string) (*Profile, error) {
 	}
 	if p.Model.PathTemplate == "" {
 		return nil, fmt.Errorf("%s: model.pathTemplate is required -- the catalog gives an identity, not a path", origin)
+	}
+	switch p.Model.Affinity {
+	case "", "off", "required", "preferred":
+	default:
+		return nil, fmt.Errorf("%s: model.affinity %q is not off, required or preferred", origin, p.Model.Affinity)
+	}
+	if p.Model.LabelPrefix == "" {
+		p.Model.LabelPrefix = modelkey.DefaultPrefix
 	}
 	if d, err := time.ParseDuration(strings.TrimSpace(p.Scaler.AutoscalePeriod)); err == nil && d >= time.Second && p.PDScale.SyncPeriodSeconds == 0 {
 		p.PDScale.SyncPeriodSeconds = int(d / time.Second)

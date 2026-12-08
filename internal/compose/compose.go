@@ -57,7 +57,9 @@ type Input struct {
 	GPUResource string
 	// GPUNodeSelectorTerms place the variant on its requires.gpuProduct,
 	// derived unless the catalog or site already set required node affinity.
-	GPUNodeSelectorTerms []any
+	GPUNodeSelectorTerms   []any
+	ModelNodeSelectorTerms []any
+	ModelPreferredTerms    []any
 }
 
 // DefaultGPUResource is what the charts render model.gpus under when
@@ -403,6 +405,31 @@ func applyDefaults(site, derived, base values.Tree, in Input) error {
 			if err := values.Set(layer, requiredNodeTerms, terms); err != nil {
 				return err
 			}
+		}
+	}
+	// Model placement augments the effective catalog, site, GPU and form rules.
+	for path, terms := range map[string][]any{
+		requiredNodeTerms: in.ModelNodeSelectorTerms,
+		"affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution": in.ModelPreferredTerms,
+	} {
+		if len(terms) == 0 {
+			continue
+		}
+		merged := values.Tree{}
+		for _, layer := range []values.Tree{base, derived, in.Overrides} {
+			values.Merge(merged, layer, "", nil)
+		}
+		have, _ := values.Get(merged, path)
+		layer := derived
+		if _, set := values.Get(in.Overrides, path); set {
+			layer = in.Overrides
+		}
+		combined := append(slices.Clone(asList(have)), terms...)
+		if path == requiredNodeTerms {
+			combined = AndTerms(asList(have), terms)
+		}
+		if err := values.Set(layer, path, combined); err != nil {
+			return err
 		}
 	}
 	return nil

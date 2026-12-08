@@ -1740,6 +1740,9 @@ components:
           required: [pathTemplate]
           properties:
             pathTemplate: { type: string }
+            affinity: { type: string, enum: ["", "off", required, preferred], description: "Node model availability placement; empty or off disables it. A plan request can override this mode." }
+            labelPrefix: { type: string, default: model.modelsphere.dev, description: "Node label prefix shared with model-store." }
+            rootDirs: { type: array, items: { type: string }, description: "Model-store root directories. Omitted derives the static parent before the first pathTemplate placeholder." }
             overrides: { type: object, additionalProperties: { type: string } }
         schedule:
           type: object
@@ -2029,6 +2032,7 @@ components:
         namespace: { type: string, description: "Defaults to the site profile's namespace." }
         serviceId: { type: string, description: "The route, scaler and SLO identity. Cannot change on an upgrade." }
         localPath: { type: string, description: "Overrides the profile's path template." }
+        modelAffinity: { type: string, enum: ["", required, preferred, "off"], description: "Empty inherits model.affinity from the site profile. required enforces the model-store ready label; preferred adds weight 100; off disables generated model placement. Enabled placement requires localPath to map to model.rootDirs. Live node availability failures are plan warnings." }
         gpuProducts: { type: array, items: { type: string }, description: "Any one of these products. Empty uses the variant's requires.gpuProduct." }
         forceGpuProducts: { type: boolean, default: false, description: "Accept products the variant does not list, if this cluster has them." }
         gpuResource: { type: string, description: "The resource to request, one the site profile's nodes.gpus lists for the variant's vendor. Empty picks it from the products' nodes, else the vendor's default. An upgrade sending no form keeps the resource the release runs on." }
@@ -2107,6 +2111,13 @@ components:
             edit: { type: object }
             autoscale: { type: object, description: "`replicaCount`, plus `pd.prefill.replicas` and `pd.decode.replicas` when decision-gen's row carries `shape.pd`. swissd writes it when the plan is disaggregated (`pd.enabled` true, `pd.colocate` not true) and the form layer has `sloRequirement.enabled` true, with the decision's values as given: `shape.pd.slices` as `replicaCount` on such a row, else `replicas.active`." }
             canary-system: { type: object, description: "Final values imposed by the Canary controller, preserved when reading a live LLMService plan and when reusing its source." }
+        modelPlacement:
+          type: object
+          description: "Generated model affinity ownership used to remove the previous pin when recomposing a release. Not hashed. Absent on older plans."
+          required: [mode, labelKey]
+          properties:
+            mode: { type: string, enum: [required, preferred] }
+            labelKey: { type: string }
         createNamespace: { type: boolean, default: false, deprecated: true, description: "Use `applyFlags.createNamespace`." }
         helmfile: { type: string, description: "The helmfile these values are applied through. Not hashed." }
         warnings: { type: array, items: { type: string }, description: "Accepted but worth seeing. Not hashed." }
