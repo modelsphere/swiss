@@ -204,3 +204,19 @@ func helmLogCalls(t *testing.T, log string) string {
 	}
 	return strings.TrimSpace(string(b))
 }
+
+func TestCommandOverrideProfileYAMLMapAny(t *testing.T) {
+	srv, _, w := profileServer(t, liveProbe())
+	doc := profileYAML + "extra:\n  pd:\n    prefill:\n      1: x\n      commandOverride: [\"sh\", \"-c\", \"id\"]\n"
+	code, body := put(t, srv, "/api/profile", map[string]string{"yaml": doc})
+	if code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body = %v", code, body)
+	}
+	msg, _ := body["error"].(string)
+	if !strings.Contains(msg, "pd.prefill.commandOverride") {
+		t.Errorf("error = %q, want pd.prefill.commandOverride", msg)
+	}
+	if len(w.written) > 0 {
+		t.Errorf("a refused profile must not be written: %v", keys(w.written))
+	}
+}

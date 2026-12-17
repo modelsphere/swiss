@@ -1,0 +1,6 @@
+# Matches pdEdits clearing a mock catalog's commandOverride: [] with null.
+endpoint: plans
+request:
+  editsYAML: |
+    commandOverride: null
+status: 200

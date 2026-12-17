@@ -25,19 +25,22 @@ func forbiddenCommandOverride(where string, t values.Tree) error {
 // receives one file per layer: a later layer cannot be trusted to have
 // removed what an earlier one set.
 //
-// The exception is a mock engine's catalog layer. A mock server has no chart of
-// its own and runs on an engine chart through the catalog's commandOverride
-// (commandOverride: [], the image's own entrypoint).
+// The exception is a mock engine's catalog layer setting top-level
+// commandOverride: [] (the image's own entrypoint), because a mock server has
+// no chart of its own and runs on an engine chart. Non-empty, non-list, or
+// nested commandOverride entries remain forbidden even there.
 func checkPlanCommandOverride(p *plan.Plan) error {
 	if p == nil {
 		return nil
 	}
 	var paths []string
 	for _, layer := range plan.Layers {
-		if layer == values.LayerCatalog && p.Engine == catalog.EngineMock {
-			continue
-		}
-		for _, path := range values.CommandOverridePaths(p.Layers[layer]) {
+		t := p.Layers[layer]
+		for _, path := range values.CommandOverridePaths(t) {
+			if layer == values.LayerCatalog && p.Engine == catalog.EngineMock &&
+				path == values.CommandOverride && isEmptySlice(t[values.CommandOverride]) {
+				continue
+			}
 			paths = append(paths, layer+"."+path)
 		}
 	}
@@ -46,4 +49,15 @@ func checkPlanCommandOverride(p *plan.Plan) error {
 	}
 	sort.Strings(paths)
 	return fmt.Errorf("commandOverride is forbidden in plan values: %s", strings.Join(paths, ", "))
+}
+
+func isEmptySlice(v any) bool {
+	switch s := v.(type) {
+	case []any:
+		return len(s) == 0
+	case []string:
+		return len(s) == 0
+	default:
+		return false
+	}
 }

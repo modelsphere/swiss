@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/modelsphere/swiss/internal/testutil/cases"
 )
 
@@ -30,5 +32,26 @@ func TestCommandOverridePaths(t *testing.T) {
 				t.Errorf("paths = %v, want %v", got, f.Case.Want)
 			}
 		})
+	}
+}
+
+func TestCommandOverridePathsYAMLMapAny(t *testing.T) {
+	raw := `
+pd:
+  prefill:
+    1: x
+    commandOverride: ["sh", "-c", "id"]
+  decode:
+    2: y
+    commandOverride: null
+`
+	var tree Tree
+	if err := yaml.Unmarshal([]byte(raw), &tree); err != nil {
+		t.Fatal(err)
+	}
+	got := CommandOverridePaths(tree)
+	want := []string{"pd.prefill.commandOverride"}
+	if !slices.Equal(got, want) {
+		t.Errorf("paths = %v, want %v", got, want)
 	}
 }

@@ -12,8 +12,11 @@ import (
 const CommandOverride = "commandOverride"
 
 // CommandOverridePaths lists, in order, every path in t whose key is
-// commandOverride, wherever it sits: in nested maps, in maps inside lists, or
-// spelled as a dotted key such as pd.prefill.commandOverride. A key that only
+// commandOverride with a non-nil value, wherever it sits: in nested maps
+// (including map[any]any decoded by yaml.v3 when a map has a non-string
+// sibling key), in maps inside lists, or spelled as a dotted key such as
+// pd.prefill.commandOverride. A nil (YAML null) value clears the key in Helm
+// rather than overriding the command, so it is allowed. A key that only
 // resembles it, such as commandOverrideNote, is not one.
 func CommandOverridePaths(t Tree) []string {
 	var out []string
@@ -27,7 +30,16 @@ func walkForbidden(v any, prefix string, out *[]string) {
 	case map[string]any:
 		for k, child := range n {
 			path := joinPath(prefix, k)
-			if isCommandOverrideKey(k) {
+			if child != nil && isCommandOverrideKey(k) {
+				*out = append(*out, path)
+			}
+			walkForbidden(child, path, out)
+		}
+	case map[any]any:
+		for k, child := range n {
+			ks := fmt.Sprint(k)
+			path := joinPath(prefix, ks)
+			if child != nil && isCommandOverrideKey(ks) {
 				*out = append(*out, path)
 			}
 			walkForbidden(child, path, out)

@@ -1,5 +1,5 @@
+# YAML null clears commandOverride in Helm rather than overriding the command.
 endpoint: plans
 request:
   overrides: {commandOverride: null}
-status: 400
-errorContains: ["commandOverride is forbidden in overrides"]
+status: 200

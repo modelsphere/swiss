@@ -1,0 +1,5 @@
+# Even for mock engine catalog layer, nested commandOverride is forbidden.
+endpoint: install
+stored: {layer: catalog, engine: mock, values: {pd: {prefill: {commandOverride: []}}}}
+status: 400
+errorContains: ["commandOverride is forbidden in plan values", "catalog.pd.prefill.commandOverride"]
