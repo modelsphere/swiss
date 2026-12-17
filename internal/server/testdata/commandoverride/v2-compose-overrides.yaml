@@ -1,0 +1,5 @@
+endpoint: v2compose
+request:
+  overrides: {commandOverride: ["id"]}
+status: 400
+errorContains: ["commandOverride is forbidden in overrides"]

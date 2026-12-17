@@ -1,0 +1,8 @@
+values:
+  replicaCount: 2
+  extraArgs: ["--tp-size=2"]
+  pd:
+    enabled: true
+    prefill:
+      gpus: 8
+want: []

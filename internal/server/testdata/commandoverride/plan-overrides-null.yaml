@@ -1,0 +1,5 @@
+endpoint: plans
+request:
+  overrides: {commandOverride: null}
+status: 400
+errorContains: ["commandOverride is forbidden in overrides"]

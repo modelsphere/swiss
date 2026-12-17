@@ -1,0 +1,4 @@
+endpoint: install
+stored: {layer: form, values: {commandOverride: ["sh", "-c", "id"]}}
+status: 400
+errorContains: ["commandOverride is forbidden in plan values", "form.commandOverride"]

@@ -1,0 +1,9 @@
+values:
+  commandOverrideNote: keep
+  commandOverrides: ["id"]
+  mycommandOverride: x
+  commandoverride: lower
+  commandOverride_x: y
+  note: "commandOverride: [id]"
+  extraArgs: ["--commandOverride"]
+want: []

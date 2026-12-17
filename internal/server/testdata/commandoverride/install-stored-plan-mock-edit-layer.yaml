@@ -1,0 +1,4 @@
+endpoint: install
+stored: {layer: edit, engine: mock, values: {commandOverride: ["id"]}}
+status: 400
+errorContains: ["edit.commandOverride"]

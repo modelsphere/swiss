@@ -1,0 +1,6 @@
+endpoint: diff
+request:
+  editsYAML: |
+    commandOverride: ["id"]
+status: 400
+errorContains: ["commandOverride is forbidden in editsYAML"]
