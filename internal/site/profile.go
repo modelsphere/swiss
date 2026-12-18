@@ -305,9 +305,17 @@ type RouteAuth struct {
 	Header string `yaml:"header,omitempty" json:"header,omitempty"`
 	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
 	// SecretRef is "namespace/name" of the Secret holding the key, SecretKey
-	// the key within it. A bare name is swissd's own namespace. The namespace
-	// must be one swissd was granted, or the read fails the way any other
-	// unlisted namespace does.
+	// the key within it. The namespace must be one swissd was granted, or the
+	// read fails the way any other unlisted namespace does.
+	//
+	// Write it qualified. A bare name is swissd's own namespace here, but this
+	// profile is not read by swissd alone: the console reads the same field to
+	// call the entrypoint, and resolves a bare name to the ENTRYPOINT's
+	// namespace. One name then means two places, and the component that looks in
+	// the wrong one reports the Secret missing -- a Secret that exists. Measured:
+	// a profile with `secretRef: swissd-route-key` served swissd, whose Secret is
+	// in its own namespace, while the console answered
+	// `gateway key secret llm-route/swissd-route-key: secrets "..." not found`.
 	SecretRef string `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
 	SecretKey string `yaml:"secretKey,omitempty" json:"secretKey,omitempty"`
 	// Headers are sent on every call to the entrypoint. Not a place for

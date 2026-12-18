@@ -150,9 +150,14 @@ route:
   monitorConfigMap: llm-route/monitor-conf
   # How swissd authenticates when the serving and health checks call the
   # entrypoint. This profile is a ConfigMap, so it names a Secret rather than
-  # holding the key. A bare name is swissd's own namespace.
+  # holding the key.
+  #
+  # Write secretRef as namespace/name. A bare name is swissd's own namespace
+  # here, but the console reads this same field and resolves a bare name to the
+  # entrypoint's namespace -- one name, two places, and whichever component
+  # looks in the wrong one reports a Secret that exists as missing.
   # auth:
-  #   secretRef: llm-openresty
+  #   secretRef: console/llm-openresty
   #   secretKey: apiKey
 
 nodes:
