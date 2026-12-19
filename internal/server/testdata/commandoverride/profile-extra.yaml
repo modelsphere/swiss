@@ -1,0 +1,4 @@
+endpoint: profile
+profileExtra: {commandOverride: ["id"]}
+status: 400
+errorContains: ["commandOverride is forbidden in profile extra"]

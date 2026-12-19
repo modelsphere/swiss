@@ -1,0 +1,9 @@
+values:
+  extraContainers:
+    - name: a
+    - name: b
+      commandOverride: ["id"]
+  volumes:
+    - nested:
+        - commandOverride: x
+want: ["extraContainers[1].commandOverride", "volumes[0].nested[0].commandOverride"]

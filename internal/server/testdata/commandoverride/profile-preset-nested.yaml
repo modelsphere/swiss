@@ -1,0 +1,4 @@
+endpoint: profile
+profilePreset: {pd: {decode: {commandOverride: ["id"]}}}
+status: 400
+errorContains: ["profile preset", "pd.decode.commandOverride"]

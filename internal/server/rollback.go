@@ -201,6 +201,10 @@ func (s *Server) handleRevisionDiff(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, err, http.StatusBadGateway)
 		return
 	}
+	if err := checkPlanCommandOverride(p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Not audited, like every other diff: it changes nothing, and the rollback
 	// that follows carries the diff in its own output.
@@ -260,6 +264,10 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.overlayAutoscale(ctx, ns, release, p); err != nil {
 		writeStatus(w, err, http.StatusBadGateway)
+		return
+	}
+	if err := checkPlanCommandOverride(p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// No force here: a rollback restores a plan that was applied cleanly once,

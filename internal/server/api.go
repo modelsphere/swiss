@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -454,6 +456,18 @@ func (s *Server) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// extra composes into every plan's site layer, and the console copies a
+	// picked preset into the form layer.
+	if err := forbiddenCommandOverride("profile extra", p.Extra); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.Presets)) {
+		if err := forbiddenCommandOverride(fmt.Sprintf("profile preset %q", name), p.Presets[name].Values); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	data := map[string]string{s.cfg.Cluster.Profile.Key: body}

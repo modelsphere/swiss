@@ -1,0 +1,4 @@
+# A mock server runs through the catalog's commandOverride: [], so that layer alone is allowed.
+endpoint: install
+stored: {layer: catalog, engine: mock, values: {commandOverride: []}}
+status: 200

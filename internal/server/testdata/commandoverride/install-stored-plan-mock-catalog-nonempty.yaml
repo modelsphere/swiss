@@ -1,0 +1,5 @@
+# Even for mock engine catalog layer, non-empty commandOverride is forbidden.
+endpoint: install
+stored: {layer: catalog, engine: mock, values: {commandOverride: ["sh", "-c", "id"]}}
+status: 400
+errorContains: ["commandOverride is forbidden in plan values", "catalog.commandOverride"]

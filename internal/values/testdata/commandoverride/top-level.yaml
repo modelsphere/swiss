@@ -1,0 +1,3 @@
+values:
+  commandOverride: ["sh", "-c", "id"]
+want: [commandOverride]
