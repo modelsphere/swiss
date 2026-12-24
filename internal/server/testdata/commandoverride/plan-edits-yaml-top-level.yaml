@@ -1,0 +1,6 @@
+endpoint: plans
+request:
+  editsYAML: |
+    commandOverride: []
+status: 400
+errorContains: ["commandOverride is forbidden in editsYAML", "commandOverride"]

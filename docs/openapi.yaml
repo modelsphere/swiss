@@ -401,6 +401,7 @@ paths:
       description: |
         Send `yaml` (stored byte for byte) or `profile` (rendered by swissd), not
         both. Parsed before it is stored; a profile that does not parse is a 400.
+        A profile whose `extra` or preset values set `commandOverride` is a 400.
         Works whether or not deploys are on.
       operationId: saveProfile
       requestBody:
@@ -756,6 +757,10 @@ paths:
         swiss does not answer a variant's `inputs` when composing, and a plan
         is not 400 because an input is unanswered. The web writes those answers
         into the form layer.
+
+        Values that set `commandOverride`, at any depth, are refused with 400:
+        it replaces the container command line. `commandOverride: []` in the
+        catalog layer of a mock engine variant is the one exception.
       operationId: composePlan
       requestBody:
         required: true
@@ -790,6 +795,9 @@ paths:
 
         Errors carry a `code` beside `error`: `INVALID_QUERY`, `INVALID_REQUEST`,
         `CATALOG_UNAVAILABLE`, `GPU_INVENTORY_UNAVAILABLE`, `CHART_VALUES_UNAVAILABLE`.
+
+        Values that set `commandOverride`, at any depth, are refused with 400,
+        as on `/api/plans`.
       operationId: composeV2
       parameters:
         - name: dryRun
@@ -836,6 +844,8 @@ paths:
         `metadata.generation`) as `expectRevision` to apply. Annotation-only
         changes do not bump `metadata.generation`, so they are intentionally
         outside this lock.
+        A plan whose values set `commandOverride`, at any depth, is refused
+        with 400, whether composed here or loaded by `planHash`.
       operationId: diff
       requestBody:
         required: true
@@ -872,6 +882,8 @@ paths:
       description: |
         Creates the release a stored plan describes, with the method `applyWith`
         names (else the site profile's). 409 when the release already exists.
+        A stored plan whose values set `commandOverride`, at any depth, is
+        refused with 400 before anything is applied.
       operationId: install
       requestBody:
         required: true
@@ -903,6 +915,8 @@ paths:
         the live helm revision, or an LLMService's `metadata.generation`). 409
         when it has moved. Omitted asserts nothing. Naming the other `applyWith`
         is a 409. `forceConflicts` does not skip the lock or an in-progress release.
+        A stored plan whose values set `commandOverride`, at any depth, is
+        refused with 400 before anything is applied.
       operationId: apply
       requestBody:
         required: true
@@ -1235,6 +1249,8 @@ paths:
         own backend. `toRevision` is a history revision, not `metadata.generation`.
         `expectRevision` is required (helm's live revision, or an LLMService's
         `metadata.generation` returned as `DiffResult.revision`).
+        An archived plan whose values set `commandOverride`, at any depth, is
+        refused with 400; so is its preview diff.
       operationId: rollback
       parameters:
         - $ref: "#/components/parameters/namespace"

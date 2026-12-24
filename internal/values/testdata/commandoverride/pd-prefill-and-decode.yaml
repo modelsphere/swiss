@@ -1,0 +1,10 @@
+values:
+  pd:
+    prefill:
+      commandOverride: ["sleep", "inf"]
+    decode:
+      commandOverride: []
+    router:
+      commandOverride: null
+      replicaCount: 1
+want: [pd.decode.commandOverride, pd.prefill.commandOverride]

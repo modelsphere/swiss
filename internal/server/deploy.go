@@ -230,11 +230,18 @@ func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, erro
 		release = resolved.Model
 	}
 
+	if err := forbiddenCommandOverride("overrides", req.Overrides); err != nil {
+		return nil, err
+	}
+
 	overrides := values.Tree{}
 	if req.OverridesYAML != "" {
 		var extra values.Tree
 		if err := yaml.Unmarshal([]byte(req.OverridesYAML), &extra); err != nil {
 			return nil, fmt.Errorf("advanced overrides: %w", err)
+		}
+		if err := forbiddenCommandOverride("overridesYAML", extra); err != nil {
+			return nil, err
 		}
 		values.Merge(overrides, extra, values.LayerForm, nil)
 	}
@@ -307,6 +314,9 @@ func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, erro
 		if err := yaml.Unmarshal([]byte(req.EditsYAML), &edits); err != nil {
 			return nil, fmt.Errorf("plan edits: %w", err)
 		}
+		if err := forbiddenCommandOverride("editsYAML", edits); err != nil {
+			return nil, err
+		}
 	}
 
 	p, err := compose.Compose(compose.Input{
@@ -341,6 +351,9 @@ func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, erro
 	}
 	p.AdditionalAnnotations = maps.Clone(req.AdditionalAnnotations)
 	p.Warnings = warnings
+	if err := checkPlanCommandOverride(p); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -814,6 +827,11 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// A stored plan may predate the rule or have been stored by other means.
+	if err := checkPlanCommandOverride(p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	lock, err := s.previewLock(ctx, p.Release.Namespace, p.Release.Name)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -920,6 +938,12 @@ func (s *Server) apply(ctx context.Context, p *plan.Plan, mode exec.Mode, applyW
 // marker is written, so an apply cannot write its applying phase over the
 // marker and an uninstall cannot start in the middle of an apply.
 func (s *Server) applyLocked(ctx context.Context, p *plan.Plan, mode exec.Mode, applyWith string, o applyOpts) (applyResult, error) {
+	// Defense in depth: install, upgrade, rollback and the autoscaler all pass
+	// here, so a stored or archived plan carrying commandOverride is refused
+	// before any backend is chosen.
+	if err := checkPlanCommandOverride(p); err != nil {
+		return applyResult{}, failErr(http.StatusBadRequest, err)
+	}
 	if err := s.refuseUninstalling(ctx, p.Release.Namespace, p.Release.Name); err != nil {
 		return applyResult{}, err
 	}

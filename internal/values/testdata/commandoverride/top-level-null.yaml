@@ -1,0 +1,4 @@
+# YAML null clears commandOverride in Helm rather than overriding the command.
+values:
+  commandOverride: null
+want: []

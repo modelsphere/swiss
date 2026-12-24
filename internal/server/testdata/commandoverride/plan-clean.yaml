@@ -1,0 +1,6 @@
+endpoint: plans
+request:
+  overrides: {replicaCount: 2, commandOverrideNote: keep, commandOverrides: ["x"]}
+  editsYAML: |
+    extraArgs: ["--tp-size=2"]
+status: 200

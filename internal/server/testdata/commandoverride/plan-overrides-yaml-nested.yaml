@@ -1,0 +1,8 @@
+endpoint: plans
+request:
+  overridesYAML: |
+    pd:
+      prefill:
+        commandOverride: ["sleep", "inf"]
+status: 400
+errorContains: ["commandOverride is forbidden in overridesYAML", "pd.prefill.commandOverride"]

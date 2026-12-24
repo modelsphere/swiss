@@ -1,0 +1,4 @@
+endpoint: install
+stored: {layer: catalog, values: {commandOverride: ["id"]}}
+status: 400
+errorContains: ["catalog.commandOverride"]

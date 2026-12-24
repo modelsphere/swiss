@@ -1,0 +1,4 @@
+endpoint: apply
+stored: {layer: edit, values: {pd: {prefill: {commandOverride: ["sh"]}}}}
+status: 400
+errorContains: ["commandOverride is forbidden in plan values", "edit.pd.prefill.commandOverride"]

@@ -1,0 +1,10 @@
+# yaml.v3 decodes a mapping with a non-string sibling key as map[any]any.
+endpoint: plans
+request:
+  editsYAML: |
+    pd:
+      prefill:
+        1: x
+        commandOverride: ["sh", "-c", "id"]
+status: 400
+errorContains: ["commandOverride is forbidden in editsYAML", "pd.prefill.commandOverride"]

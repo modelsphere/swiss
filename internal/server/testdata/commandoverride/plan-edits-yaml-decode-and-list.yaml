@@ -1,0 +1,11 @@
+endpoint: plans
+request:
+  editsYAML: |
+    pd:
+      decode:
+        commandOverride: ""
+    extraContainers:
+      - name: sidecar
+        commandOverride: ["id"]
+status: 400
+errorContains: ["editsYAML", "pd.decode.commandOverride", "extraContainers[0].commandOverride"]

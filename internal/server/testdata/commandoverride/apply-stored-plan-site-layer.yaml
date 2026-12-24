@@ -1,0 +1,4 @@
+endpoint: apply
+stored: {layer: site, values: {commandOverride: []}}
+status: 400
+errorContains: ["site.commandOverride"]

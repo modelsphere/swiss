@@ -1,0 +1,4 @@
+endpoint: rollback
+stored: {layer: edit, values: {commandOverride: ["id"]}}
+status: 400
+errorContains: ["commandOverride is forbidden in plan values", "edit.commandOverride"]
