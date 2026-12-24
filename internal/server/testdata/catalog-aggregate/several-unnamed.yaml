@@ -1,0 +1,24 @@
+name: several-unnamed
+description: several catalogs and no default is 400 when catalog is omitted
+query: /api/catalog
+catalogs:
+  - name: public
+    schema: v1
+    models:
+      - name: m
+        hf: org/m
+        defaultVariant: v
+        variants:
+          - id: v
+  - name: internal
+    schema: v1
+    models:
+      - name: m
+        hf: org/m
+        defaultVariant: v
+        variants:
+          - id: v
+expected:
+  status: 400
+  error: "2 catalogs are configured (public, internal) and none is the default: name one"
+  exact: true

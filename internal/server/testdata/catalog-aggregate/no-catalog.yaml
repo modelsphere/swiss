@@ -1,0 +1,8 @@
+name: no-catalog
+description: no catalogs configured is 400
+query: /api/catalog?aggregate=true
+noConfig: true
+expected:
+  status: 400
+  error: "no catalog: set catalogs in the site profile, or catalog in test"
+  exact: true

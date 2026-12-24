@@ -1,0 +1,16 @@
+name: aggregate-empty
+description: an empty aggregate value is 400
+query: "/api/catalog?aggregate="
+catalogs:
+  - name: only
+    schema: v2
+    models:
+      - name: m
+        hf: org/m
+        defaultVariant: v
+        variants:
+          - id: v
+expected:
+  status: 400
+  error: 'aggregate must be "true"'
+  exact: true

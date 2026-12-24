@@ -1,0 +1,18 @@
+name: open-fails
+description: one catalog that cannot be opened is 502 and names that catalog
+query: /api/catalog?aggregate=true
+catalogs:
+  - name: good
+    schema: v2
+    models:
+      - name: m
+        hf: org/m
+        defaultVariant: v
+        variants:
+          - id: v
+  - name: broken-catalog
+    schema: v2
+    missing: true
+expected:
+  status: 502
+  error: 'catalog "broken-catalog"'

@@ -1,0 +1,26 @@
+name: single-v2
+description: GET /api/catalog without aggregate stays the v2 listing
+query: /api/catalog
+catalogs:
+  - name: next
+    schema: v2
+    site: https://v2.example
+    models:
+      - name: qwen
+        hf: org/qwen
+        defaultVariant: tp1
+        variants:
+          - id: tp1
+expected:
+  status: 200
+  shape: single
+  name: next
+  schema: v2
+  site: https://v2.example
+  index: false
+  models:
+    - name: qwen
+      hf: org/qwen
+      defaultVariant: tp1
+      variants:
+        - id: tp1
