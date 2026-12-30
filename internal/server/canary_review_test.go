@@ -62,9 +62,9 @@ func TestLLMUninstallConflictRecovery(t *testing.T) {
 				fresh.Object["status"] = map[string]any{"phase": "Applied", "observedGeneration": int64(1)}
 				switch tc.name {
 				case "adopted":
-					fresh.SetOwnerReferences(ownedArm().GetOwnerReferences())
+					fresh.SetOwnerReferences(thirdPartyOwnedService().GetOwnerReferences())
 				case "assigned":
-					fresh.SetAnnotations(map[string]string{llmsvc.AssignmentKey: `{"apiVersion":"canary.modelsphere.dev/v1alpha1","kind":"LLMCanary","namespace":"models","name":"demo","uid":"parent","role":"arm","arm":"baseline"}`})
+					fresh.SetAnnotations(map[string]string{testExternalAssignment: `{"name":"demo","role":"arm"}`})
 				case "replacement":
 					fresh.SetUID("replacement")
 				case "gone":

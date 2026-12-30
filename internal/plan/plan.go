@@ -11,7 +11,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/modelsphere/swiss/internal/values"
 	"gopkg.in/yaml.v3"
@@ -38,6 +40,11 @@ type Plan struct {
 	// and no separate copy of the form's or the editor's input, because those
 	// are two of these documents.
 	Layers map[string]values.Tree `json:"layers,omitempty"`
+
+	// LayerOrder records non-canonical layer merge order (such as third-party
+	// layers read from a live LLMService). Omitted when all layers are Swiss
+	// layers in canonical Layers order so existing plans stay wire-identical.
+	LayerOrder []string `json:"layerOrder,omitempty"`
 
 	// CreateNamespace passes --create-namespace to helm.
 	//
@@ -152,12 +159,11 @@ func (p *Plan) VerifyHash() error {
 	return nil
 }
 
-// Values is the document helm receives: the union of the layers. They are
-// disjoint, so this does not depend on merge order and cannot drift from what
-// compose produced the way a separately stored copy could.
+// Values is the document helm receives: the merge of layers in OrderedLayers
+// order, last writer wins.
 func (p *Plan) Values() values.Tree {
 	out := values.Tree{}
-	for _, layer := range Layers {
+	for _, layer := range p.OrderedLayers() {
 		if tree, ok := p.Layers[layer]; ok {
 			values.Merge(out, tree, layer, nil)
 		}
@@ -167,12 +173,13 @@ func (p *Plan) Values() values.Tree {
 
 // LayerOf is the layer whose value for a path survived. Several documents may
 // set one path -- that is what overriding is -- so this reads them back to
-// front: the last writer in Layers order is the one that won.
+// front: the last writer in OrderedLayers order is the one that won.
 func (p *Plan) LayerOf(path string) string {
-	for i := len(Layers) - 1; i >= 0; i-- {
-		if tree, ok := p.Layers[Layers[i]]; ok {
+	order := p.OrderedLayers()
+	for i := len(order) - 1; i >= 0; i-- {
+		if tree, ok := p.Layers[order[i]]; ok {
 			if _, found := values.Get(tree, path); found {
-				return Layers[i]
+				return order[i]
 			}
 		}
 	}
@@ -202,7 +209,7 @@ type Shadow struct {
 // report ever prints.
 func (p *Plan) Shadowed() []Shadow {
 	setters := map[string][]string{}
-	for _, layer := range Layers {
+	for _, layer := range p.OrderedLayers() {
 		tree, ok := p.Layers[layer]
 		if !ok {
 			continue
@@ -225,7 +232,7 @@ func (p *Plan) Shadowed() []Shadow {
 // ByLayer lists the paths each layer set, for display.
 func (p *Plan) ByLayer() map[string][]string {
 	out := map[string][]string{}
-	for _, layer := range Layers {
+	for _, layer := range p.OrderedLayers() {
 		tree, ok := p.Layers[layer]
 		if !ok {
 			continue
@@ -252,8 +259,70 @@ func (p *Plan) YAML() ([]byte, error) {
 	return yaml.Marshal(doc)
 }
 
-// Layers are the values documents a release is applied through, in merge order.
-var Layers = []string{values.LayerDefaults, values.LayerCatalog, values.LayerSite, values.LayerDerived, values.LayerForm, values.LayerEdit, values.LayerAutoscale, values.LayerCanarySystem}
+// Layers are the Swiss-owned values documents a release is applied through, in
+// canonical merge order. Third-party layers are preserved alongside them via
+// Plan.LayerOrder and OrderedLayers.
+var Layers = []string{values.LayerDefaults, values.LayerCatalog, values.LayerSite, values.LayerDerived, values.LayerForm, values.LayerEdit, values.LayerAutoscale}
+
+// IsSwissLayer reports whether name is one of Swiss's own layers.
+func IsSwissLayer(name string) bool {
+	return slices.Contains(Layers, name)
+}
+
+// OrderedLayers returns the layer names present on p in effective merge order:
+// explicit LayerOrder entries first, then remaining Swiss layers in canonical
+// order, then any remaining third-party layers sorted by name.
+func (p *Plan) OrderedLayers() []string {
+	if p == nil || len(p.Layers) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(p.Layers))
+	seen := make(map[string]bool, len(p.Layers))
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		if _, ok := p.Layers[name]; ok {
+			out = append(out, name)
+			seen[name] = true
+		}
+	}
+	for _, name := range p.LayerOrder {
+		add(name)
+	}
+	for _, name := range Layers {
+		add(name)
+	}
+	var extra []string
+	for name := range p.Layers {
+		if !seen[name] {
+			extra = append(extra, name)
+		}
+	}
+	sort.Strings(extra)
+	out = append(out, extra...)
+	return out
+}
+
+// NormalizeLayerOrder clears LayerOrder when the plan contains only Swiss
+// layers in canonical Layers order, and otherwise records the effective order.
+func (p *Plan) NormalizeLayerOrder() {
+	if p == nil {
+		return
+	}
+	ordered := p.OrderedLayers()
+	var canonical []string
+	for _, name := range Layers {
+		if _, ok := p.Layers[name]; ok {
+			canonical = append(canonical, name)
+		}
+	}
+	if slices.Equal(ordered, canonical) {
+		p.LayerOrder = nil
+		return
+	}
+	p.LayerOrder = ordered
+}
 
 // LayerValues splits the composed values by the layer that set each path, so a
 // release is applied through one document per layer rather than one merged file.
@@ -262,12 +331,9 @@ func (p *Plan) LayerValues() map[string]values.Tree { return p.Layers }
 
 // ValuesFiles names the documents LayerValues produces, in merge order.
 func (p *Plan) ValuesFiles() []string {
-	present := p.LayerValues()
 	var out []string
-	for _, layer := range Layers {
-		if _, ok := present[layer]; ok {
-			out = append(out, layer+".yaml")
-		}
+	for _, layer := range p.OrderedLayers() {
+		out = append(out, layer+".yaml")
 	}
 	return out
 }
@@ -323,19 +389,23 @@ func FromFiles(files map[string]string) (*Plan, error) {
 	}
 	p.Helmfile = files[HelmfileFile]
 	p.Layers = map[string]values.Tree{}
-	for _, layer := range Layers {
-		doc, ok := files[layer+".yaml"]
-		if !ok {
+	for name, doc := range files {
+		if name == MetaFile || name == HelmfileFile || !strings.HasSuffix(name, ".yaml") {
+			continue
+		}
+		layer := strings.TrimSuffix(name, ".yaml")
+		if layer == "" {
 			continue
 		}
 		var tree values.Tree
 		if err := yaml.Unmarshal([]byte(doc), &tree); err != nil {
-			return nil, fmt.Errorf("%s.yaml: %w", layer, err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		if len(tree) > 0 {
 			p.Layers[layer] = tree
 		}
 	}
+	p.NormalizeLayerOrder()
 	return p, nil
 }
 

@@ -28,12 +28,16 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
+type namedLayer struct {
+	name string
+	tree values.Tree
+}
+
 type planRequest struct {
 	// FromRelease recomposes a deployed release. Overrides replace its form
 	// layer; with none, the stored form layer is kept. Model and variant come
 	// from its plan, and only the catalog layer moves.
 	FromRelease string `json:"fromRelease,omitempty"`
-	ReuseSource bool   `json:"reuseSource,omitempty"`
 	// Catalog names the configured catalog to compose from. Required when the
 	// site lists several. An upgrade naming none stays on the one its release
 	// came from; naming another moves the release there, same model id.
@@ -82,8 +86,8 @@ type planRequest struct {
 	// chart.Resolve does.
 	ChartVersion string `json:"chartVersion,omitempty"`
 	// AdditionalAnnotations are client-owned annotations. Nil means the field
-	// was omitted: an upgrade or reuseSource keeps the release's. An empty
-	// map clears them. Only allowlisted keys are accepted.
+	// was omitted: an upgrade keeps the release's. An empty map clears them.
+	// Only allowlisted keys are accepted.
 	AdditionalAnnotations map[string]string `json:"additionalAnnotations,omitempty"`
 
 	// Set by carryForward, never by the caller.
@@ -93,6 +97,10 @@ type planRequest struct {
 	// is autoscaling and the new form keeps the rule. Unexported so a request
 	// body cannot set it.
 	autoscale values.Tree
+	// extraLayers are non-Swiss layers carried forward from the live release so
+	// third-party controller overrides survive normal upgrades.
+	extraLayers    []namedLayer
+	prevLayerOrder []string
 }
 
 type applyRequest struct {
@@ -180,9 +188,6 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, error) {
 	if err := llmsvc.CheckAdditionalAnnotations(req.AdditionalAnnotations); err != nil {
 		return nil, err
-	}
-	if req.ReuseSource {
-		return s.composeLive(ctx, req)
 	}
 	if req.FromRelease != "" {
 		var err error
@@ -334,6 +339,22 @@ func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, erro
 			return nil, err
 		}
 	}
+	if len(req.extraLayers) > 0 {
+		if p.Layers == nil {
+			p.Layers = map[string]values.Tree{}
+		}
+		for _, nl := range req.extraLayers {
+			p.Layers[nl.name] = cloneTree(nl.tree)
+		}
+		p.LayerOrder = mergeCarriedLayerOrder(req.prevLayerOrder, p.Layers)
+		p.NormalizeLayerOrder()
+		if err := p.ComputeHash(); err != nil {
+			return nil, err
+		}
+		if doc, err := p.RenderHelmfile(""); err == nil {
+			p.Helmfile = doc
+		}
+	}
 	p.AdditionalAnnotations = maps.Clone(req.AdditionalAnnotations)
 	p.Warnings = warnings
 	if err := checkServiceID(p, req.ServiceID); err != nil {
@@ -407,7 +428,7 @@ func (s *Server) carryForward(ctx context.Context, req planRequest) (planRequest
 			res, _ := values.Get(prev.Layers[values.LayerDerived], "model.gpuResource")
 			out.GPUResource, _ = res.(string)
 		}
-		return s.withAutoscale(prev, out), nil
+		return s.withCarriedLayers(prev, out), nil
 	}
 	out.Overrides = req.Overrides
 	out.EditsYAML = req.EditsYAML
@@ -418,7 +439,59 @@ func (s *Server) carryForward(ctx context.Context, req planRequest) (planRequest
 		out.GPUProducts = req.GPUProducts
 		out.ForceGPUProducts = req.ForceGPUProducts
 	}
-	return s.withAutoscale(prev, out), nil
+	return s.withCarriedLayers(prev, out), nil
+}
+
+func (s *Server) withCarriedLayers(prev *plan.Plan, out planRequest) planRequest {
+	out = s.withAutoscale(prev, out)
+	if prev == nil {
+		return out
+	}
+	order := prev.OrderedLayers()
+	for _, name := range order {
+		if plan.IsSwissLayer(name) {
+			continue
+		}
+		if tree := prev.Layers[name]; len(tree) > 0 {
+			out.extraLayers = append(out.extraLayers, namedLayer{name: name, tree: cloneTree(tree)})
+		}
+	}
+	if len(out.extraLayers) > 0 {
+		out.prevLayerOrder = order
+	}
+	return out
+}
+
+// mergeCarriedLayerOrder starts from canonical Swiss layers present in layers
+// and inserts each carried non-Swiss layer before the first Swiss layer that
+// followed it in prevOrder (or at the end when none followed it).
+func mergeCarriedLayerOrder(prevOrder []string, layers map[string]values.Tree) []string {
+	var out []string
+	for _, name := range plan.Layers {
+		if _, ok := layers[name]; ok {
+			out = append(out, name)
+		}
+	}
+	for i, name := range prevOrder {
+		if plan.IsSwissLayer(name) {
+			continue
+		}
+		if _, ok := layers[name]; !ok || slices.Contains(out, name) {
+			continue
+		}
+		insertAt := len(out)
+		for _, after := range prevOrder[i+1:] {
+			if !plan.IsSwissLayer(after) {
+				continue
+			}
+			if idx := slices.Index(out, after); idx >= 0 {
+				insertAt = idx
+				break
+			}
+		}
+		out = slices.Insert(out, insertAt, name)
+	}
+	return out
 }
 
 // withAutoscale copies the live autoscale layer onto an upgrade while the

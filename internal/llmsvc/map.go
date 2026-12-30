@@ -34,7 +34,7 @@ func FromPlan(p *plan.Plan, action, note string) (*unstructured.Unstructured, er
 	}
 
 	var layers []Layer
-	for _, name := range plan.Layers {
+	for _, name := range p.OrderedLayers() {
 		tree := p.Layers[name]
 		if len(tree) == 0 {
 			continue
@@ -143,6 +143,7 @@ func ToPlan(u *unstructured.Unstructured) (*plan.Plan, error) {
 	}
 
 	layers := map[string]values.Tree{}
+	var order []string
 	for _, layer := range obj.Spec.Layers {
 		if layer.Name == "" || len(layer.Values) == 0 {
 			continue
@@ -151,10 +152,14 @@ func ToPlan(u *unstructured.Unstructured) (*plan.Plan, error) {
 		if err != nil {
 			return nil, fmt.Errorf("layer %s: %w", layer.Name, err)
 		}
+		if _, exists := layers[layer.Name]; !exists {
+			order = append(order, layer.Name)
+		}
 		layers[layer.Name] = tree
 	}
 	if len(layers) == 0 {
 		layers = nil
+		order = nil
 	}
 
 	ann := u.GetAnnotations()
@@ -173,9 +178,11 @@ func ToPlan(u *unstructured.Unstructured) (*plan.Plan, error) {
 			Version: obj.Spec.Chart.Version,
 			Repo:    obj.Spec.Chart.Repo,
 		},
-		Profile: ann[AnnProfile],
-		Layers:  layers,
+		Profile:    ann[AnnProfile],
+		Layers:     layers,
+		LayerOrder: order,
 	}
+	p.NormalizeLayerOrder()
 	if m := obj.Spec.Model; m != nil {
 		p.Source.Model = m.Name
 		p.Source.Version = m.Version

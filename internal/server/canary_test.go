@@ -9,15 +9,43 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
-func ownedArm() *unstructured.Unstructured {
+const (
+	testExternalPrefix     = "example.modelsphere.dev/"
+	testExternalAssignment = testExternalPrefix + "assignment"
+)
+
+func thirdPartyOwnedService() *unstructured.Unstructured {
 	u := llmObject("models", "demo-baseline", map[string]string{llmsvc.AnnProfile: "prod"})
 	u.SetUID("child-uid")
 	u.SetResourceVersion("17")
 	controller := true
-	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "canary.modelsphere.dev/v1alpha1", Kind: "LLMCanary", Name: "demo", UID: "parent-uid", Controller: &controller}})
-	u.SetLabels(map[string]string{llmsvc.CanaryPrefix + "canary-name": "demo", llmsvc.CanaryPrefix + "canary-namespace": "models", llmsvc.CanaryPrefix + "canary-uid": "parent-uid"})
-	u.Object["status"] = map[string]any{"observedGeneration": int64(1), "phase": "Applied", "helm": map[string]any{"revision": int64(1), "status": "deployed"}}
+	u.SetOwnerReferences([]metav1.OwnerReference{{
+		APIVersion: testExternalPrefix + "v1alpha1",
+		Kind:       "Experiment",
+		Name:       "demo",
+		UID:        "parent-uid",
+		Controller: &controller,
+	}})
+	u.SetLabels(map[string]string{
+		testExternalPrefix + "owner-name":      "demo",
+		testExternalPrefix + "owner-namespace": "models",
+		testExternalPrefix + "owner-uid":       "parent-uid",
+	})
+	u.Object["status"] = map[string]any{
+		"observedGeneration": int64(1),
+		"phase":              "Applied",
+		"helm":               map[string]any{"revision": int64(1), "status": "deployed"},
+	}
 	return u
+}
+
+func assertNoCanaryFields(t *testing.T, path string, body map[string]any) {
+	t.Helper()
+	for _, key := range []string{"canaryState", "managedBy", "assignedTo"} {
+		if _, exists := body[key]; exists {
+			t.Fatalf("%s unexpectedly exposed %s: %v", path, key, body)
+		}
+	}
 }
 
 func TestLLMDeleteUsesObservedIdentity(t *testing.T) {
@@ -48,9 +76,12 @@ func TestLLMDeleteUsesObservedIdentity(t *testing.T) {
 	}
 }
 
-func TestCanaryArmReadMetadata(t *testing.T) {
+func TestLLMMetadataPassthroughWithoutCanaryFields(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
-	u := ownedArm()
+	u := thirdPartyOwnedService()
+	anns := u.GetAnnotations()
+	anns[testExternalAssignment] = `{"name":"demo","role":"arm"}`
+	u.SetAnnotations(anns)
 	if _, err := rig.c.Create(t.Context(), u); err != nil {
 		t.Fatal(err)
 	}
@@ -62,45 +93,31 @@ func TestCanaryArmReadMetadata(t *testing.T) {
 		if path == "/api/deployments" {
 			body = body["deployments"].([]any)[0].(map[string]any)
 		}
-		owner, _ := body["managedBy"].(map[string]any)
-		if owner["name"] != "demo" || owner["uid"] != "parent-uid" || owner["verified"] != true {
-			t.Fatal(body)
+		assertNoCanaryFields(t, path, body)
+		if body["uid"] != "child-uid" {
+			t.Fatalf("%s missing uid: %v", path, body)
+		}
+		labels, _ := body["labels"].(map[string]any)
+		if labels[testExternalPrefix+"owner-name"] != "demo" || labels[testExternalPrefix+"owner-uid"] != "parent-uid" {
+			t.Fatalf("%s unexpected labels: %v", path, body)
+		}
+		gotAnns, _ := body["annotations"].(map[string]any)
+		if gotAnns[testExternalAssignment] != `{"name":"demo","role":"arm"}` {
+			t.Fatalf("%s unexpected annotations: %v", path, body)
+		}
+		owners, _ := body["ownerReferences"].([]any)
+		if len(owners) != 1 {
+			t.Fatalf("%s unexpected ownerReferences: %v", path, body)
+		}
+		ref, _ := owners[0].(map[string]any)
+		if ref["kind"] != "Experiment" || ref["name"] != "demo" || ref["uid"] != "parent-uid" || ref["controller"] != true {
+			t.Fatalf("%s unexpected ownerReference entry: %v", path, ref)
 		}
 	}
 }
 
-func TestCanaryAssignedArmReadMetadata(t *testing.T) {
-	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
-	u := llmObject("models", "demo-existing-arm", map[string]string{
-		llmsvc.AnnProfile:    "prod",
-		llmsvc.AssignmentKey: `{"apiVersion":"canary.modelsphere.dev/v1alpha1","kind":"LLMCanary","namespace":"experiments","name":"demo","uid":"parent-uid","role":"arm","arm":"candidate","configDigest":"sha256:abc","configVersion":"3"}`,
-	})
-	u.SetUID("arm-uid")
-	u.SetResourceVersion("19")
-	u.Object["status"] = map[string]any{"phase": "Applied", "helm": map[string]any{"revision": int64(1), "status": "deployed"}}
-	if _, err := rig.c.Create(t.Context(), u); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"/api/deployments", "/api/releases/models/demo-existing-arm/status"} {
-		code, body := get(t, rig.srv, path)
-		if code != 200 {
-			t.Fatalf("%s: %d %v", path, code, body)
-		}
-		if path == "/api/deployments" {
-			body = body["deployments"].([]any)[0].(map[string]any)
-		}
-		if body["uid"] != "arm-uid" {
-			t.Fatalf("missing service UID: %v", body)
-		}
-		assigned, _ := body["assignedTo"].(map[string]any)
-		if assigned["namespace"] != "experiments" || assigned["name"] != "demo" || assigned["uid"] != "parent-uid" || assigned["role"] != "arm" || assigned["arm"] != "candidate" || assigned["verified"] != true {
-			t.Fatalf("unexpected assignedTo: %v", body)
-		}
-	}
-}
-
-func TestCanaryMetadataKeepsNormalServiceOperations(t *testing.T) {
-	for _, kind := range []string{"owned", "assigned", "malformed", "orphaned"} {
+func TestThirdPartyMetadataKeepsNormalServiceOperations(t *testing.T) {
+	for _, kind := range []string{"owned", "annotated", "malformed", "labeled"} {
 		for _, operation := range []string{"apply", "install", "rollback", "uninstall", "slo read", "slo write", "slo reset"} {
 			t.Run(kind+"/"+operation, func(t *testing.T) {
 				statuses := make([]int, 0, 2)
@@ -111,7 +128,7 @@ func TestCanaryMetadataKeepsNormalServiceOperations(t *testing.T) {
 					probe.Maps["swiss/site-profile"] = map[string]string{"profile.yaml": probe.Maps["swiss/site-profile"]["profile.yaml"] + "\nscaler:\n  sloAddress: " + up.URL + "\n  sloTokenSecret: llm-scaler/slo-api\n"}
 					probe.Secrets["llm-scaler/slo-api"] = map[string]string{"token": "slo-secret"}
 					rig := startRig(t, probe, true, true, backendLLMSVC)
-					u := ownedArm()
+					u := thirdPartyOwnedService()
 					u.SetName("glm")
 					if !marked || kind != "owned" {
 						u.SetOwnerReferences(nil)
@@ -119,16 +136,16 @@ func TestCanaryMetadataKeepsNormalServiceOperations(t *testing.T) {
 					}
 					if marked {
 						switch kind {
-						case "assigned":
+						case "annotated":
 							anns := u.GetAnnotations()
-							anns[llmsvc.AssignmentKey] = `{"apiVersion":"canary.modelsphere.dev/v1alpha1","kind":"LLMCanary","namespace":"models","name":"demo","uid":"parent-uid","role":"arm","arm":"baseline"}`
+							anns[testExternalAssignment] = `{"name":"demo","role":"arm"}`
 							u.SetAnnotations(anns)
 						case "malformed":
 							anns := u.GetAnnotations()
-							anns[llmsvc.AssignmentKey] = "{broken"
+							anns[testExternalAssignment] = "{broken"
 							u.SetAnnotations(anns)
-						case "orphaned":
-							u.SetLabels(map[string]string{llmsvc.CanaryPrefix + "canary-name": "demo"})
+						case "labeled":
+							u.SetLabels(map[string]string{testExternalPrefix + "owner-name": "demo"})
 						}
 					}
 					if _, err := rig.c.Create(t.Context(), u); err != nil {
@@ -153,9 +170,6 @@ func TestCanaryMetadataKeepsNormalServiceOperations(t *testing.T) {
 					case "slo reset":
 						code, body = del(t, rig.srv, "/api/releases/models/glm/slo")
 					}
-					if body["code"] == "CANARY_MANAGED_SERVICE" || body["code"] == "CANARY_ASSIGNED_SERVICE" {
-						t.Fatalf("Canary metadata blocked operation: %d %v", code, body)
-					}
 					if operation == "apply" || operation == "uninstall" || operation == "slo read" || operation == "slo write" || operation == "slo reset" {
 						if code < 200 || code >= 300 {
 							t.Fatalf("marked=%v: %d %v", marked, code, body)
@@ -171,36 +185,48 @@ func TestCanaryMetadataKeepsNormalServiceOperations(t *testing.T) {
 	}
 }
 
-func TestCanaryRelationshipsFollowLiveMetadata(t *testing.T) {
+func TestMetadataPassthroughFollowsLiveUpdates(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
-	u := ownedArm()
+	u := thirdPartyOwnedService()
 	u.SetLabels(nil)
 	u.SetOwnerReferences(nil)
 	live, err := rig.c.Create(t.Context(), u)
 	if err != nil {
 		t.Fatal(err)
 	}
+	controller := true
 	for _, step := range []struct {
-		state      string
-		assignment bool
-		ownership  bool
+		wantAnn   bool
+		wantLabel bool
+		wantOwner bool
 	}{
-		{"standalone", false, false},
-		{"referenced", true, false},
-		{"owned", true, true},
-		{"referenced", true, false},
-		{"standalone", false, false},
+		{false, false, false},
+		{true, false, false},
+		{true, true, true},
+		{true, false, false},
+		{false, false, false},
 	} {
-		labels := map[string]string{}
-		if step.ownership {
-			labels[llmsvc.CanaryPrefix+"canary-name"] = "demo"
-		}
-		live.SetLabels(labels)
-		anns := live.GetAnnotations()
-		if step.assignment {
-			anns[llmsvc.AssignmentKey] = "{incomplete"
+		if step.wantLabel {
+			live.SetLabels(map[string]string{testExternalPrefix + "owner-name": "demo"})
 		} else {
-			delete(anns, llmsvc.AssignmentKey)
+			live.SetLabels(nil)
+		}
+		if step.wantOwner {
+			live.SetOwnerReferences([]metav1.OwnerReference{{
+				APIVersion: testExternalPrefix + "v1alpha1",
+				Kind:       "Experiment",
+				Name:       "demo",
+				UID:        "parent-uid",
+				Controller: &controller,
+			}})
+		} else {
+			live.SetOwnerReferences(nil)
+		}
+		anns := live.GetAnnotations()
+		if step.wantAnn {
+			anns[testExternalAssignment] = "active"
+		} else {
+			delete(anns, testExternalAssignment)
 		}
 		live.SetAnnotations(anns)
 		live, err = rig.c.Update(t.Context(), live)
@@ -215,15 +241,87 @@ func TestCanaryRelationshipsFollowLiveMetadata(t *testing.T) {
 			if path == "/api/deployments" {
 				body = body["deployments"].([]any)[0].(map[string]any)
 			}
-			if body["canaryState"] != step.state {
-				t.Fatalf("%s: want %s, got %v", path, step.state, body)
+			assertNoCanaryFields(t, path, body)
+			labels, _ := body["labels"].(map[string]any)
+			if (labels[testExternalPrefix+"owner-name"] == "demo") != step.wantLabel {
+				t.Fatalf("%s labels mismatch (wantLabel=%v): %v", path, step.wantLabel, body)
 			}
-			if step.state == "owned" && body["managedBy"].(map[string]any)["verified"] != false {
-				t.Fatal("incomplete ownership was verified")
+			gotAnns, _ := body["annotations"].(map[string]any)
+			if (gotAnns[testExternalAssignment] == "active") != step.wantAnn {
+				t.Fatalf("%s annotations mismatch (wantAnn=%v): %v", path, step.wantAnn, body)
 			}
-			if step.state == "referenced" && body["assignedTo"].(map[string]any)["verified"] != false {
-				t.Fatal("malformed assignment was verified")
+			owners, _ := body["ownerReferences"].([]any)
+			if (len(owners) == 1) != step.wantOwner {
+				t.Fatalf("%s ownerReferences mismatch (wantOwner=%v): %v", path, step.wantOwner, body)
 			}
 		}
+	}
+}
+
+func TestUpgradeAndRollbackCarryForwardThirdPartyLayers(t *testing.T) {
+	rig := startRig(t, llmProbe(), true, true, backendLLMSVC)
+	// Initial deploy of a standard catalog release.
+	hash1 := rig.storePlan(t, map[string]any{"release": "glm"})
+	code, body := post(t, rig.srv, "/api/install", map[string]any{"planHash": hash1})
+	if code != 200 {
+		t.Fatalf("install: %d %v", code, body)
+	}
+
+	// Simulate an external controller (or release-0.7 arm) appending a non-Swiss
+	// layer onto the live LLMService.
+	live, err := rig.c.Get(t.Context(), "models", "glm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := llmsvc.FromUnstructured(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj.Spec.Layers = append(obj.Spec.Layers, llmsvc.Layer{
+		Name:   "canary-system",
+		Values: map[string]any{"scaler": map[string]any{"enabled": false}},
+	})
+	patched, err := llmsvc.ToUnstructured(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched.SetResourceVersion(live.GetResourceVersion())
+	if _, err := rig.c.Update(t.Context(), patched); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal upgrade must carry forward the non-Swiss layer.
+	upCode, upBody := post(t, rig.srv, "/api/plans", map[string]any{
+		"fromRelease": "glm",
+		"namespace":   "models",
+		"editsYAML":   "extraArgs:\n  - --keep-me\n",
+	})
+	if upCode != 200 {
+		t.Fatalf("upgrade plan: %d %v", upCode, upBody)
+	}
+	upLayers, _ := upBody["layers"].(map[string]any)
+	if _, ok := upLayers["canary-system"]; !ok {
+		t.Fatalf("upgrade dropped non-Swiss layer: %v", upBody)
+	}
+	upOrder, _ := upBody["layerOrder"].([]any)
+	if len(upOrder) == 0 || upOrder[len(upOrder)-1] != "canary-system" {
+		t.Fatalf("expected non-Swiss layer last in layerOrder, got %v", upOrder)
+	}
+
+	// Rollback overlay must also carry forward the live non-Swiss layer onto an
+	// archived plan that predated it.
+	archPlan, err := rig.s.store.Plan(t.Context(), hash1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archClone := clonePlan(archPlan)
+	if err := rig.s.overlayAutoscale(t.Context(), "models", "glm", archClone); err != nil {
+		t.Fatalf("overlayAutoscale: %v", err)
+	}
+	if _, ok := archClone.Layers["canary-system"]; !ok {
+		t.Fatalf("rollback overlay dropped live non-Swiss layer: %+v", archClone.Layers)
+	}
+	if got := archClone.OrderedLayers(); len(got) == 0 || got[len(got)-1] != "canary-system" {
+		t.Fatalf("rollback overlay layer order = %v", got)
 	}
 }

@@ -38,9 +38,9 @@ func formBool(form values.Tree, path string) (bool, bool) {
 	return b, true
 }
 
-// overlayAutoscale puts the live autoscale layer onto an archived plan while
-// both the live plan and the archived target are autoscaling, then recomputes
-// the hash. Otherwise the archive is applied as stored.
+// overlayAutoscale puts the live autoscale layer (when both live and archived
+// plans are autoscaling) and any live non-Swiss layers onto an archived plan,
+// then recomputes the hash and persists the updated plan.
 func (s *Server) overlayAutoscale(ctx context.Context, ns, release string, p *plan.Plan) error {
 	if p == nil {
 		return nil
@@ -49,26 +49,56 @@ func (s *Server) overlayAutoscale(ctx context.Context, ns, release string, p *pl
 	if err != nil {
 		return failErr(http.StatusBadGateway, err)
 	}
-	if !autoscaleOn(cur) {
-		return nil
+	curOrder := cur.OrderedLayers()
+	var liveExtra []namedLayer
+	for _, name := range curOrder {
+		if plan.IsSwissLayer(name) {
+			continue
+		}
+		if tree := cur.Layers[name]; len(tree) > 0 {
+			liveExtra = append(liveExtra, namedLayer{name: name, tree: cloneTree(tree)})
+		}
 	}
-	curAutoScaleLayer := cur.Layers[values.LayerAutoscale]
-	if len(curAutoScaleLayer) == 0 {
-		return nil
-	}
-	cp := make(map[string]values.Tree, len(p.Layers)+1)
+
+	cp := make(map[string]values.Tree, len(p.Layers)+len(liveExtra)+1)
 	for k, v := range p.Layers {
 		cp[k] = v
 	}
-	cp[values.LayerAutoscale] = cloneTree(curAutoScaleLayer)
-	target := *p
-	target.Layers = cp
-	if !autoscaleOn(&target) {
+	changed := false
+	if autoscaleOn(cur) {
+		if curAutoScaleLayer := cur.Layers[values.LayerAutoscale]; len(curAutoScaleLayer) > 0 {
+			cp[values.LayerAutoscale] = cloneTree(curAutoScaleLayer)
+			target := *p
+			target.Layers = cp
+			if autoscaleOn(&target) {
+				changed = true
+			} else {
+				cp[values.LayerAutoscale] = p.Layers[values.LayerAutoscale]
+				if len(cp[values.LayerAutoscale]) == 0 {
+					delete(cp, values.LayerAutoscale)
+				}
+			}
+		}
+	}
+	if len(liveExtra) > 0 {
+		for _, nl := range liveExtra {
+			cp[nl.name] = nl.tree
+		}
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
 	p.Layers = cp
+	if len(liveExtra) > 0 {
+		p.LayerOrder = mergeCarriedLayerOrder(curOrder, p.Layers)
+	}
+	p.NormalizeLayerOrder()
 	if err := p.ComputeHash(); err != nil {
 		return failErr(http.StatusInternalServerError, err)
+	}
+	if doc, err := p.RenderHelmfile(""); err == nil {
+		p.Helmfile = doc
 	}
 	if s.store != nil {
 		if err := s.store.PutPlan(ctx, p); err != nil {
@@ -209,6 +239,9 @@ func clonePlan(p *plan.Plan) *plan.Plan {
 	cp.Layers = make(map[string]values.Tree, len(p.Layers))
 	for k, v := range p.Layers {
 		cp.Layers[k] = cloneTree(v)
+	}
+	if p.LayerOrder != nil {
+		cp.LayerOrder = append([]string(nil), p.LayerOrder...)
 	}
 	if p.Warnings != nil {
 		cp.Warnings = append([]string(nil), p.Warnings...)

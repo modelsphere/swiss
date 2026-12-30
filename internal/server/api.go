@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -660,13 +661,49 @@ func (s *Server) handleNodeGPUs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type ownerReference struct {
+	APIVersion         string `json:"apiVersion"`
+	Kind               string `json:"kind"`
+	Name               string `json:"name"`
+	UID                string `json:"uid"`
+	Controller         *bool  `json:"controller,omitempty"`
+	BlockOwnerDeletion *bool  `json:"blockOwnerDeletion,omitempty"`
+}
+
+func objectMetadata(u *unstructured.Unstructured) (map[string]string, map[string]string, []ownerReference) {
+	if u == nil {
+		return nil, nil, nil
+	}
+	var labels, annotations map[string]string
+	if l := u.GetLabels(); len(l) > 0 {
+		labels = maps.Clone(l)
+	}
+	if a := u.GetAnnotations(); len(a) > 0 {
+		annotations = maps.Clone(a)
+	}
+	var owners []ownerReference
+	if refs := u.GetOwnerReferences(); len(refs) > 0 {
+		owners = make([]ownerReference, 0, len(refs))
+		for _, ref := range refs {
+			owners = append(owners, ownerReference{
+				APIVersion:         ref.APIVersion,
+				Kind:               ref.Kind,
+				Name:               ref.Name,
+				UID:                string(ref.UID),
+				Controller:         ref.Controller,
+				BlockOwnerDeletion: ref.BlockOwnerDeletion,
+			})
+		}
+	}
+	return labels, annotations, owners
+}
+
 type deployment struct {
-	CanaryState llmsvc.CanaryState `json:"canaryState,omitempty"`
-	UID         string             `json:"uid,omitempty"`
-	Release     string             `json:"release"`
-	Namespace   string             `json:"namespace"`
-	Chart       string             `json:"chart,omitempty"`
-	Status      string             `json:"status,omitempty"`
+	UID       string `json:"uid,omitempty"`
+	Release   string `json:"release"`
+	Namespace string `json:"namespace"`
+	Chart     string `json:"chart,omitempty"`
+	Status    string `json:"status,omitempty"`
 	// Revision is helm's. Omitted when there is none, so an uninstalling row
 	// whose release is already gone does not report 0.
 	Revision int    `json:"revision,omitempty"`
@@ -690,13 +727,14 @@ type deployment struct {
 	// Backend is helm or llmsvc. External is an LLMService swiss did not
 	// write. EditedInPlace is a swiss object whose plan-hash annotation
 	// does not match the live spec. CleanupPending means both records still exist.
-	Backend        string                   `json:"backend"`
-	External       bool                     `json:"external,omitempty"`
-	EditedInPlace  bool                     `json:"editedInPlace,omitempty"`
-	ManagedBy      *llmsvc.CanaryOwner      `json:"managedBy,omitempty"`
-	AssignedTo     *llmsvc.CanaryAssignment `json:"assignedTo,omitempty"`
-	CleanupPending bool                     `json:"cleanupPending,omitempty"`
-	Deletion       *llmDeletionView         `json:"deletion,omitempty"`
+	Backend         string            `json:"backend"`
+	External        bool              `json:"external,omitempty"`
+	EditedInPlace   bool              `json:"editedInPlace,omitempty"`
+	Labels          map[string]string `json:"labels,omitempty"`
+	Annotations     map[string]string `json:"annotations,omitempty"`
+	OwnerReferences []ownerReference  `json:"ownerReferences,omitempty"`
+	CleanupPending  bool              `json:"cleanupPending,omitempty"`
+	Deletion        *llmDeletionView  `json:"deletion,omitempty"`
 
 	// What the plan recorded about its catalog, for finding the configured
 	// catalog the release belongs to.
@@ -775,10 +813,11 @@ func (s *Server) deploymentRefs(ctx context.Context) ([]deployRef, error) {
 
 func (s *Server) deploymentFromService(ctx context.Context, ref deployRef) *deployment {
 	u := ref.obj
+	labels, annotations, owners := objectMetadata(u)
 	d := &deployment{
 		Release: u.GetName(), Namespace: u.GetNamespace(), UID: string(u.GetUID()),
-		Backend: backendLLMSVC, External: llmsvc.IsExternal(u), CleanupPending: ref.cleanup, CanaryState: llmsvc.CanaryRelationship(u),
-		ManagedBy: llmsvc.CanaryOwnership(u), AssignedTo: llmsvc.CanaryAssigned(u),
+		Backend: backendLLMSVC, External: llmsvc.IsExternal(u), CleanupPending: ref.cleanup,
+		Labels: labels, Annotations: annotations, OwnerReferences: owners,
 	}
 	obj, err := llmsvc.FromUnstructured(u)
 	if err != nil {
