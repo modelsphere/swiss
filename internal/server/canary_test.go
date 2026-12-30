@@ -40,22 +40,20 @@ func thirdPartyOwnedService() *unstructured.Unstructured {
 	return u
 }
 
-func assertOnlySwissMetadata(t *testing.T, path string, body map[string]any) {
+func assertOnlyExtensionAnnotations(t *testing.T, path string, body map[string]any) {
 	t.Helper()
-	for _, key := range []string{"canaryState", "managedBy", "assignedTo", "ownerReferences"} {
+	for _, key := range []string{"canaryState", "managedBy", "assignedTo", "ownerReferences", "labels"} {
 		if _, exists := body[key]; exists {
 			t.Fatalf("%s unexpectedly exposed %s: %v", path, key, body)
 		}
 	}
-	for _, field := range []string{"labels", "annotations"} {
-		m, ok := body[field].(map[string]any)
-		if !ok {
-			continue
-		}
-		for k := range m {
-			if !strings.HasPrefix(k, llmsvc.SwissAnnotationPrefix) {
-				t.Fatalf("%s unexpectedly exposed non-swiss %s key %q: %v", path, field, k, body)
-			}
+	m, ok := body["annotations"].(map[string]any)
+	if !ok {
+		return
+	}
+	for k := range m {
+		if !strings.HasPrefix(k, llmsvc.SwissExtensionAnnotationPrefix) || len(k) == len(llmsvc.SwissExtensionAnnotationPrefix) {
+			t.Fatalf("%s unexpectedly exposed non-extension annotation %q: %v", path, k, body)
 		}
 	}
 }
@@ -88,14 +86,18 @@ func TestLLMDeleteUsesObservedIdentity(t *testing.T) {
 	}
 }
 
-func TestLLMSwissMetadataOnlyOnDeploymentsAndStatus(t *testing.T) {
+func TestLLMExtensionAnnotationsOnlyOnDeploymentsAndStatus(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
 	u := thirdPartyOwnedService()
 	labels := u.GetLabels()
 	labels[llmsvc.SwissAnnotationPrefix+"phase"] = "applied"
 	u.SetLabels(labels)
 	anns := u.GetAnnotations()
+	anns[llmsvc.AnnInputs] = `[{"key":"k","value":"v"}]`
 	anns[testExternalAssignment] = `{"name":"demo","role":"arm"}`
+	anns[llmsvc.SwissExtensionAnnotationPrefix] = "bare-prefix-ignored"
+	extKey := llmsvc.SwissExtensionAnnotationPrefix + "example"
+	anns[extKey] = `{"role":"arm"}`
 	u.SetAnnotations(anns)
 	if _, err := rig.c.Create(t.Context(), u); err != nil {
 		t.Fatal(err)
@@ -108,16 +110,12 @@ func TestLLMSwissMetadataOnlyOnDeploymentsAndStatus(t *testing.T) {
 		if path == "/api/deployments" {
 			body = body["deployments"].([]any)[0].(map[string]any)
 		}
-		assertOnlySwissMetadata(t, path, body)
+		assertOnlyExtensionAnnotations(t, path, body)
 		if body["uid"] != "child-uid" {
 			t.Fatalf("%s missing uid: %v", path, body)
 		}
-		gotLabels, _ := body["labels"].(map[string]any)
-		if gotLabels[llmsvc.SwissAnnotationPrefix+"phase"] != "applied" || len(gotLabels) != 1 {
-			t.Fatalf("%s unexpected labels: %v", path, body)
-		}
 		gotAnns, _ := body["annotations"].(map[string]any)
-		if gotAnns[llmsvc.AnnProfile] != "prod" || len(gotAnns) != 1 {
+		if gotAnns[extKey] != `{"role":"arm"}` || len(gotAnns) != 1 {
 			t.Fatalf("%s unexpected annotations: %v", path, body)
 		}
 	}
@@ -192,7 +190,7 @@ func TestThirdPartyMetadataKeepsNormalServiceOperations(t *testing.T) {
 	}
 }
 
-func TestSwissMetadataFollowsLiveUpdates(t *testing.T) {
+func TestExtensionAnnotationsFollowLiveUpdates(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
 	u := thirdPartyOwnedService()
 	u.SetLabels(nil)
@@ -202,31 +200,23 @@ func TestSwissMetadataFollowsLiveUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller := true
-	swissLabel := llmsvc.SwissAnnotationPrefix + "phase"
+	extKey := llmsvc.SwissExtensionAnnotationPrefix + "example"
 	swissAnn := llmsvc.SwissAnnotationPrefix + "note"
 	for _, step := range []struct {
-		wantSwissLabel bool
-		wantSwissAnn   bool
-		setExternal    bool
+		extVal   string
+		setNoise bool
 	}{
-		{false, false, false},
-		{true, false, true},
-		{true, true, true},
-		{false, true, true},
-		{false, false, false},
+		{"", false},
+		{`{"state":"referenced"}`, true},
+		{`{"state":"owned"}`, true},
+		{"", true},
+		{"", false},
 	} {
-		labels := map[string]string{}
-		if step.wantSwissLabel {
-			labels[swissLabel] = "applied"
-		}
-		if step.setExternal {
-			labels[testExternalPrefix+"owner-name"] = "demo"
-		}
-		if len(labels) == 0 {
-			labels = nil
-		}
-		live.SetLabels(labels)
-		if step.setExternal {
+		if step.setNoise {
+			live.SetLabels(map[string]string{
+				llmsvc.SwissAnnotationPrefix + "phase": "applied",
+				testExternalPrefix + "owner-name":      "demo",
+			})
 			live.SetOwnerReferences([]metav1.OwnerReference{{
 				APIVersion: testExternalPrefix + "v1alpha1",
 				Kind:       "Experiment",
@@ -235,17 +225,20 @@ func TestSwissMetadataFollowsLiveUpdates(t *testing.T) {
 				Controller: &controller,
 			}})
 		} else {
+			live.SetLabels(nil)
 			live.SetOwnerReferences(nil)
 		}
 		anns := live.GetAnnotations()
-		if step.wantSwissAnn {
-			anns[swissAnn] = "updated"
+		if step.extVal != "" {
+			anns[extKey] = step.extVal
 		} else {
-			delete(anns, swissAnn)
+			delete(anns, extKey)
 		}
-		if step.setExternal {
+		if step.setNoise {
+			anns[swissAnn] = "internal-note"
 			anns[testExternalAssignment] = "active"
 		} else {
+			delete(anns, swissAnn)
 			delete(anns, testExternalAssignment)
 		}
 		live.SetAnnotations(anns)
@@ -261,14 +254,14 @@ func TestSwissMetadataFollowsLiveUpdates(t *testing.T) {
 			if path == "/api/deployments" {
 				body = body["deployments"].([]any)[0].(map[string]any)
 			}
-			assertOnlySwissMetadata(t, path, body)
-			gotLabels, _ := body["labels"].(map[string]any)
-			if (gotLabels[swissLabel] == "applied") != step.wantSwissLabel {
-				t.Fatalf("%s labels mismatch (wantSwissLabel=%v): %v", path, step.wantSwissLabel, body)
-			}
+			assertOnlyExtensionAnnotations(t, path, body)
 			gotAnns, _ := body["annotations"].(map[string]any)
-			if (gotAnns[swissAnn] == "updated") != step.wantSwissAnn {
-				t.Fatalf("%s annotations mismatch (wantSwissAnn=%v): %v", path, step.wantSwissAnn, body)
+			if step.extVal == "" {
+				if len(gotAnns) != 0 {
+					t.Fatalf("%s expected no annotations, got %v", path, body)
+				}
+			} else if gotAnns[extKey] != step.extVal || len(gotAnns) != 1 {
+				t.Fatalf("%s annotations mismatch (want %q): %v", path, step.extVal, body)
 			}
 		}
 	}
@@ -285,7 +278,8 @@ func TestUpgradeAndRollbackPreserveThirdPartyLayersOnWrite(t *testing.T) {
 		t.Fatalf("install: %d %v", code, body)
 	}
 
-	// Simulate an external controller appending a non-Swiss layer onto the live LLMService.
+	// Simulate an external controller appending a non-Swiss layer and extension
+	// annotation onto the live LLMService.
 	live, err := rig.c.Get(t.Context(), "models", "glm")
 	if err != nil {
 		t.Fatal(err)
@@ -298,6 +292,12 @@ func TestUpgradeAndRollbackPreserveThirdPartyLayersOnWrite(t *testing.T) {
 		Name:   "external-override",
 		Values: map[string]any{"scaler": map[string]any{"enabled": false}},
 	})
+	extKey := llmsvc.SwissExtensionAnnotationPrefix + "example"
+	const extVal = `{"state":"referenced"}`
+	if obj.Annotations == nil {
+		obj.Annotations = map[string]string{}
+	}
+	obj.Annotations[extKey] = extVal
 	patched, err := llmsvc.ToUnstructured(obj)
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +339,7 @@ func TestUpgradeAndRollbackPreserveThirdPartyLayersOnWrite(t *testing.T) {
 		t.Fatalf("canonical Swiss-only plan should omit layerOrder: %v", upBody)
 	}
 
-	// Applying the upgrade preserves the live non-Swiss layer at the write boundary.
+	// Applying the upgrade preserves the live non-Swiss layer and extension annotation at the write boundary.
 	upHash, _ := upBody["hash"].(string)
 	diffCode, diffBody := post(t, rig.srv, "/api/diff", map[string]any{"planHash": upHash})
 	if diffCode != 200 {
@@ -352,9 +352,12 @@ func TestUpgradeAndRollbackPreserveThirdPartyLayersOnWrite(t *testing.T) {
 	if applyCode != 200 {
 		t.Fatalf("apply: %d %v", applyCode, applyBody)
 	}
-	_, afterUp := rig.mustGet(t, "models", "glm")
+	afterUpRaw, afterUp := rig.mustGet(t, "models", "glm")
 	if len(afterUp.Spec.Layers) == 0 || afterUp.Spec.Layers[len(afterUp.Spec.Layers)-1].Name != "external-override" {
 		t.Fatalf("upgrade did not preserve external-override last: %+v", afterUp.Spec.Layers)
+	}
+	if afterUpRaw.GetAnnotations()[extKey] != extVal {
+		t.Fatalf("upgrade dropped extension annotation: %v", afterUpRaw.GetAnnotations())
 	}
 	foundEdit := false
 	for _, l := range afterUp.Spec.Layers {
@@ -366,7 +369,7 @@ func TestUpgradeAndRollbackPreserveThirdPartyLayersOnWrite(t *testing.T) {
 		t.Fatalf("upgrade did not apply Swiss edit layer: %+v", afterUp.Spec.Layers)
 	}
 
-	// Rollback also preserves the live non-Swiss layer while reverting Swiss layers.
+	// Rollback also preserves the live non-Swiss layer and extension annotation while reverting Swiss layers.
 	revDiffCode, revDiffBody := post(t, rig.srv, "/api/releases/models/glm/revisions/1/diff", map[string]any{})
 	if revDiffCode != 200 {
 		t.Fatalf("revision diff: %d %v", revDiffCode, revDiffBody)
@@ -378,9 +381,12 @@ func TestUpgradeAndRollbackPreserveThirdPartyLayersOnWrite(t *testing.T) {
 	if rbCode != 200 {
 		t.Fatalf("rollback: %d %v", rbCode, rbBody)
 	}
-	_, afterRB := rig.mustGet(t, "models", "glm")
+	afterRBRaw, afterRB := rig.mustGet(t, "models", "glm")
 	if len(afterRB.Spec.Layers) == 0 || afterRB.Spec.Layers[len(afterRB.Spec.Layers)-1].Name != "external-override" {
 		t.Fatalf("rollback did not preserve external-override last: %+v", afterRB.Spec.Layers)
+	}
+	if afterRBRaw.GetAnnotations()[extKey] != extVal {
+		t.Fatalf("rollback dropped extension annotation: %v", afterRBRaw.GetAnnotations())
 	}
 	for _, l := range afterRB.Spec.Layers {
 		if l.Name == "edit" {

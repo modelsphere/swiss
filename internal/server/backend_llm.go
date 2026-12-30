@@ -543,12 +543,16 @@ func mergeReleaseLayers(curLayers, freshLayers []any) []any {
 	return out
 }
 
-// mergeReleaseAnnotations keeps every annotation swiss does not own, replaces
-// the swiss.modelsphere.dev/ set and skip-schema-validation with fresh (so a
-// stale note, or a flag turned off, is dropped), and removes force-conflicts
+// mergeReleaseAnnotations keeps every annotation swiss does not own (including
+// opaque swiss.modelsphere.dev/ext.* plugin annotations), replaces Swiss-owned
+// swiss.modelsphere.dev/ annotations and skip-schema-validation with fresh (so
+// a stale note, or a flag turned off, is dropped), and removes force-conflicts
 // unless this apply sets it.
 func mergeReleaseAnnotations(cur, fresh map[string]string, setForce string) map[string]string {
 	owned := func(k string) bool {
+		if strings.HasPrefix(k, llmsvc.SwissExtensionAnnotationPrefix) {
+			return false
+		}
 		return strings.HasPrefix(k, llmsvc.SwissAnnotationPrefix) || k == llmsvc.AnnSkipSchemaValidation
 	}
 	out := make(map[string]string, len(cur)+len(fresh)+1)

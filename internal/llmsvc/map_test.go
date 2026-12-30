@@ -400,6 +400,13 @@ func TestExternalLLMServiceMaps(t *testing.T) {
 		t.Fatal("createNamespace was invented")
 	}
 
+	// Extension annotations under swiss.modelsphere.dev/ext.* are opaque plugin
+	// data and do not count as swiss provenance.
+	u.SetAnnotations(map[string]string{SwissExtensionAnnotationPrefix + "canary": `{"state":"referenced"}`})
+	if !IsExternal(u) {
+		t.Fatal("extension annotation must not count as swiss provenance")
+	}
+
 	// A swiss annotation, even without a plan hash, is not external.
 	u.SetAnnotations(map[string]string{"swiss.modelsphere.dev/profile": "prod"})
 	if IsExternal(u) {

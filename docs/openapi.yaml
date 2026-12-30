@@ -2159,14 +2159,10 @@ components:
       required: [release, namespace, backend]
       properties:
         uid: { type: string, description: "Kubernetes UID of the LLMService; omitted for Helm releases or when unavailable." }
-        labels:
-          type: object
-          additionalProperties: { type: string }
-          description: "Swiss-owned (swiss.modelsphere.dev/*) labels of the LLMService; omitted for Helm releases or when empty."
         annotations:
           type: object
           additionalProperties: { type: string }
-          description: "Swiss-owned (swiss.modelsphere.dev/*) annotations of the LLMService; omitted for Helm releases or when empty."
+          description: "Opaque extension annotations matching swiss.modelsphere.dev/ext.* on the LLMService; omitted for Helm releases or when empty."
         release: { type: string }
         namespace: { type: string }
         chart: { type: string, description: "`name-version`." }
@@ -2221,14 +2217,10 @@ components:
       required: [release, namespace, exists, revision, pods, ready, total, authPrefix]
       properties:
         uid: { type: string, description: "Kubernetes UID of the LLMService; omitted for Helm releases or when unavailable." }
-        labels:
-          type: object
-          additionalProperties: { type: string }
-          description: "Swiss-owned (swiss.modelsphere.dev/*) labels of the LLMService; omitted for Helm releases or when empty."
         annotations:
           type: object
           additionalProperties: { type: string }
-          description: "Swiss-owned (swiss.modelsphere.dev/*) annotations of the LLMService; omitted for Helm releases or when empty."
+          description: "Opaque extension annotations matching swiss.modelsphere.dev/ext.* on the LLMService; omitted for Helm releases or when empty."
         release: { type: string }
         namespace: { type: string }
         exists: { type: boolean }

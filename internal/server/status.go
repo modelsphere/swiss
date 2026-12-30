@@ -60,7 +60,6 @@ type releaseStatus struct {
 	Plan *planStatus `json:"planStatus,omitempty"`
 	// Backend is helm or llmsvc when swiss manages the release.
 	Backend        string            `json:"backend,omitempty"`
-	Labels         map[string]string `json:"labels,omitempty"`
 	Annotations    map[string]string `json:"annotations,omitempty"`
 	CleanupPending bool              `json:"cleanupPending,omitempty"`
 	Service        *llmStatusView    `json:"llmservice,omitempty"`
@@ -147,7 +146,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out.UID = string(u.GetUID())
-		out.Labels, out.Annotations = swissMetadata(u)
+		out.Annotations = extensionAnnotations(u)
 		out.Exists = true
 		var obj *llmsvc.LLMService
 		if decoded, err := llmsvc.FromUnstructured(u); err == nil {

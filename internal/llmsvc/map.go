@@ -117,13 +117,14 @@ func schemaFromAnnotation(s string) string {
 }
 
 // IsExternal reports an LLMService swiss did not write: none of its annotations
-// are under swiss.modelsphere.dev/. Operator annotations do not count.
+// are under swiss.modelsphere.dev/ (excluding opaque extension annotations under
+// swiss.modelsphere.dev/ext.*). Operator annotations do not count either.
 func IsExternal(u *unstructured.Unstructured) bool {
 	if u == nil {
 		return true
 	}
 	for k := range u.GetAnnotations() {
-		if strings.HasPrefix(k, SwissAnnotationPrefix) {
+		if strings.HasPrefix(k, SwissAnnotationPrefix) && !strings.HasPrefix(k, SwissExtensionAnnotationPrefix) {
 			return false
 		}
 	}

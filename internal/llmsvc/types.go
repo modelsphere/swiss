@@ -33,6 +33,10 @@ const (
 	ConditionDeleting = "Deleting"
 
 	SwissAnnotationPrefix = "swiss.modelsphere.dev/"
+	// SwissExtensionAnnotationPrefix reserves swiss.modelsphere.dev/ext.* for
+	// opaque, un-schemaed external plugin data that swiss exposes on deployment
+	// and status responses and preserves untouched across upgrades and rollbacks.
+	SwissExtensionAnnotationPrefix = SwissAnnotationPrefix + "ext."
 
 	AnnPlanHash      = SwissAnnotationPrefix + "plan-hash"
 	AnnCatalog       = SwissAnnotationPrefix + "catalog"

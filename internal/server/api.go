@@ -660,20 +660,17 @@ func (s *Server) handleNodeGPUs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func swissMetadata(u *unstructured.Unstructured) (map[string]string, map[string]string) {
+func extensionAnnotations(u *unstructured.Unstructured) map[string]string {
 	if u == nil {
-		return nil, nil
+		return nil
 	}
-	return filterSwissKeys(u.GetLabels()), filterSwissKeys(u.GetAnnotations())
-}
-
-func filterSwissKeys(m map[string]string) map[string]string {
-	if len(m) == 0 {
+	anns := u.GetAnnotations()
+	if len(anns) == 0 {
 		return nil
 	}
 	var out map[string]string
-	for k, v := range m {
-		if !strings.HasPrefix(k, llmsvc.SwissAnnotationPrefix) {
+	for k, v := range anns {
+		if !strings.HasPrefix(k, llmsvc.SwissExtensionAnnotationPrefix) || len(k) == len(llmsvc.SwissExtensionAnnotationPrefix) {
 			continue
 		}
 		if out == nil {
@@ -716,7 +713,6 @@ type deployment struct {
 	Backend        string            `json:"backend"`
 	External       bool              `json:"external,omitempty"`
 	EditedInPlace  bool              `json:"editedInPlace,omitempty"`
-	Labels         map[string]string `json:"labels,omitempty"`
 	Annotations    map[string]string `json:"annotations,omitempty"`
 	CleanupPending bool              `json:"cleanupPending,omitempty"`
 	Deletion       *llmDeletionView  `json:"deletion,omitempty"`
@@ -798,11 +794,10 @@ func (s *Server) deploymentRefs(ctx context.Context) ([]deployRef, error) {
 
 func (s *Server) deploymentFromService(ctx context.Context, ref deployRef) *deployment {
 	u := ref.obj
-	labels, annotations := swissMetadata(u)
 	d := &deployment{
 		Release: u.GetName(), Namespace: u.GetNamespace(), UID: string(u.GetUID()),
 		Backend: backendLLMSVC, External: llmsvc.IsExternal(u), CleanupPending: ref.cleanup,
-		Labels: labels, Annotations: annotations,
+		Annotations: extensionAnnotations(u),
 	}
 	obj, err := llmsvc.FromUnstructured(u)
 	if err != nil {
