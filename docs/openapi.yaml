@@ -2154,18 +2154,6 @@ components:
         status: { type: string, examples: [applied] }
         statusError: { type: string, description: "The release is live but its status record was not updated." }
 
-    OwnerReference:
-      type: object
-      description: Kubernetes ownerReference metadata passed through from an LLMService.
-      required: [apiVersion, kind, name, uid]
-      properties:
-        apiVersion: { type: string }
-        kind: { type: string }
-        name: { type: string }
-        uid: { type: string }
-        controller: { type: boolean }
-        blockOwnerDeletion: { type: boolean }
-
     Deployment:
       type: object
       required: [release, namespace, backend]
@@ -2174,15 +2162,11 @@ components:
         labels:
           type: object
           additionalProperties: { type: string }
-          description: "Raw Kubernetes labels of the LLMService; omitted for Helm releases or when empty."
+          description: "Swiss-owned (swiss.modelsphere.dev/*) labels of the LLMService; omitted for Helm releases or when empty."
         annotations:
           type: object
           additionalProperties: { type: string }
-          description: "Raw Kubernetes annotations of the LLMService; omitted for Helm releases or when empty."
-        ownerReferences:
-          type: array
-          items: { $ref: "#/components/schemas/OwnerReference" }
-          description: "Raw Kubernetes ownerReferences of the LLMService; omitted for Helm releases or when empty."
+          description: "Swiss-owned (swiss.modelsphere.dev/*) annotations of the LLMService; omitted for Helm releases or when empty."
         release: { type: string }
         namespace: { type: string }
         chart: { type: string, description: "`name-version`." }
@@ -2240,15 +2224,11 @@ components:
         labels:
           type: object
           additionalProperties: { type: string }
-          description: "Raw Kubernetes labels of the LLMService; omitted for Helm releases or when empty."
+          description: "Swiss-owned (swiss.modelsphere.dev/*) labels of the LLMService; omitted for Helm releases or when empty."
         annotations:
           type: object
           additionalProperties: { type: string }
-          description: "Raw Kubernetes annotations of the LLMService; omitted for Helm releases or when empty."
-        ownerReferences:
-          type: array
-          items: { $ref: "#/components/schemas/OwnerReference" }
-          description: "Raw Kubernetes ownerReferences of the LLMService; omitted for Helm releases or when empty."
+          description: "Swiss-owned (swiss.modelsphere.dev/*) annotations of the LLMService; omitted for Helm releases or when empty."
         release: { type: string }
         namespace: { type: string }
         exists: { type: boolean }

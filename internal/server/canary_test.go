@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/modelsphere/swiss/internal/llmsvc"
@@ -39,11 +40,22 @@ func thirdPartyOwnedService() *unstructured.Unstructured {
 	return u
 }
 
-func assertNoCanaryFields(t *testing.T, path string, body map[string]any) {
+func assertOnlySwissMetadata(t *testing.T, path string, body map[string]any) {
 	t.Helper()
-	for _, key := range []string{"canaryState", "managedBy", "assignedTo"} {
+	for _, key := range []string{"canaryState", "managedBy", "assignedTo", "ownerReferences"} {
 		if _, exists := body[key]; exists {
 			t.Fatalf("%s unexpectedly exposed %s: %v", path, key, body)
+		}
+	}
+	for _, field := range []string{"labels", "annotations"} {
+		m, ok := body[field].(map[string]any)
+		if !ok {
+			continue
+		}
+		for k := range m {
+			if !strings.HasPrefix(k, llmsvc.SwissAnnotationPrefix) {
+				t.Fatalf("%s unexpectedly exposed non-swiss %s key %q: %v", path, field, k, body)
+			}
 		}
 	}
 }
@@ -76,9 +88,12 @@ func TestLLMDeleteUsesObservedIdentity(t *testing.T) {
 	}
 }
 
-func TestLLMMetadataPassthroughWithoutCanaryFields(t *testing.T) {
+func TestLLMSwissMetadataOnlyOnDeploymentsAndStatus(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
 	u := thirdPartyOwnedService()
+	labels := u.GetLabels()
+	labels[llmsvc.SwissAnnotationPrefix+"phase"] = "applied"
+	u.SetLabels(labels)
 	anns := u.GetAnnotations()
 	anns[testExternalAssignment] = `{"name":"demo","role":"arm"}`
 	u.SetAnnotations(anns)
@@ -93,25 +108,17 @@ func TestLLMMetadataPassthroughWithoutCanaryFields(t *testing.T) {
 		if path == "/api/deployments" {
 			body = body["deployments"].([]any)[0].(map[string]any)
 		}
-		assertNoCanaryFields(t, path, body)
+		assertOnlySwissMetadata(t, path, body)
 		if body["uid"] != "child-uid" {
 			t.Fatalf("%s missing uid: %v", path, body)
 		}
-		labels, _ := body["labels"].(map[string]any)
-		if labels[testExternalPrefix+"owner-name"] != "demo" || labels[testExternalPrefix+"owner-uid"] != "parent-uid" {
+		gotLabels, _ := body["labels"].(map[string]any)
+		if gotLabels[llmsvc.SwissAnnotationPrefix+"phase"] != "applied" || len(gotLabels) != 1 {
 			t.Fatalf("%s unexpected labels: %v", path, body)
 		}
 		gotAnns, _ := body["annotations"].(map[string]any)
-		if gotAnns[testExternalAssignment] != `{"name":"demo","role":"arm"}` {
+		if gotAnns[llmsvc.AnnProfile] != "prod" || len(gotAnns) != 1 {
 			t.Fatalf("%s unexpected annotations: %v", path, body)
-		}
-		owners, _ := body["ownerReferences"].([]any)
-		if len(owners) != 1 {
-			t.Fatalf("%s unexpected ownerReferences: %v", path, body)
-		}
-		ref, _ := owners[0].(map[string]any)
-		if ref["kind"] != "Experiment" || ref["name"] != "demo" || ref["uid"] != "parent-uid" || ref["controller"] != true {
-			t.Fatalf("%s unexpected ownerReference entry: %v", path, ref)
 		}
 	}
 }
@@ -185,7 +192,7 @@ func TestThirdPartyMetadataKeepsNormalServiceOperations(t *testing.T) {
 	}
 }
 
-func TestMetadataPassthroughFollowsLiveUpdates(t *testing.T) {
+func TestSwissMetadataFollowsLiveUpdates(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
 	u := thirdPartyOwnedService()
 	u.SetLabels(nil)
@@ -195,23 +202,31 @@ func TestMetadataPassthroughFollowsLiveUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller := true
+	swissLabel := llmsvc.SwissAnnotationPrefix + "phase"
+	swissAnn := llmsvc.SwissAnnotationPrefix + "note"
 	for _, step := range []struct {
-		wantAnn   bool
-		wantLabel bool
-		wantOwner bool
+		wantSwissLabel bool
+		wantSwissAnn   bool
+		setExternal    bool
 	}{
 		{false, false, false},
-		{true, false, false},
+		{true, false, true},
 		{true, true, true},
-		{true, false, false},
+		{false, true, true},
 		{false, false, false},
 	} {
-		if step.wantLabel {
-			live.SetLabels(map[string]string{testExternalPrefix + "owner-name": "demo"})
-		} else {
-			live.SetLabels(nil)
+		labels := map[string]string{}
+		if step.wantSwissLabel {
+			labels[swissLabel] = "applied"
 		}
-		if step.wantOwner {
+		if step.setExternal {
+			labels[testExternalPrefix+"owner-name"] = "demo"
+		}
+		if len(labels) == 0 {
+			labels = nil
+		}
+		live.SetLabels(labels)
+		if step.setExternal {
 			live.SetOwnerReferences([]metav1.OwnerReference{{
 				APIVersion: testExternalPrefix + "v1alpha1",
 				Kind:       "Experiment",
@@ -223,7 +238,12 @@ func TestMetadataPassthroughFollowsLiveUpdates(t *testing.T) {
 			live.SetOwnerReferences(nil)
 		}
 		anns := live.GetAnnotations()
-		if step.wantAnn {
+		if step.wantSwissAnn {
+			anns[swissAnn] = "updated"
+		} else {
+			delete(anns, swissAnn)
+		}
+		if step.setExternal {
 			anns[testExternalAssignment] = "active"
 		} else {
 			delete(anns, testExternalAssignment)
@@ -241,25 +261,23 @@ func TestMetadataPassthroughFollowsLiveUpdates(t *testing.T) {
 			if path == "/api/deployments" {
 				body = body["deployments"].([]any)[0].(map[string]any)
 			}
-			assertNoCanaryFields(t, path, body)
-			labels, _ := body["labels"].(map[string]any)
-			if (labels[testExternalPrefix+"owner-name"] == "demo") != step.wantLabel {
-				t.Fatalf("%s labels mismatch (wantLabel=%v): %v", path, step.wantLabel, body)
+			assertOnlySwissMetadata(t, path, body)
+			gotLabels, _ := body["labels"].(map[string]any)
+			if (gotLabels[swissLabel] == "applied") != step.wantSwissLabel {
+				t.Fatalf("%s labels mismatch (wantSwissLabel=%v): %v", path, step.wantSwissLabel, body)
 			}
 			gotAnns, _ := body["annotations"].(map[string]any)
-			if (gotAnns[testExternalAssignment] == "active") != step.wantAnn {
-				t.Fatalf("%s annotations mismatch (wantAnn=%v): %v", path, step.wantAnn, body)
-			}
-			owners, _ := body["ownerReferences"].([]any)
-			if (len(owners) == 1) != step.wantOwner {
-				t.Fatalf("%s ownerReferences mismatch (wantOwner=%v): %v", path, step.wantOwner, body)
+			if (gotAnns[swissAnn] == "updated") != step.wantSwissAnn {
+				t.Fatalf("%s annotations mismatch (wantSwissAnn=%v): %v", path, step.wantSwissAnn, body)
 			}
 		}
 	}
 }
 
-func TestUpgradeAndRollbackCarryForwardThirdPartyLayers(t *testing.T) {
+func TestUpgradeAndRollbackPreserveThirdPartyLayersOnWrite(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, true, backendLLMSVC)
+	bin, _ := recordHelmfile(t)
+	rig.s.cfg.Server.HelmBin, rig.s.cfg.Server.HelmfileBin = stubHelm(t, 0), bin
 	// Initial deploy of a standard catalog release.
 	hash1 := rig.storePlan(t, map[string]any{"release": "glm"})
 	code, body := post(t, rig.srv, "/api/install", map[string]any{"planHash": hash1})
@@ -267,8 +285,7 @@ func TestUpgradeAndRollbackCarryForwardThirdPartyLayers(t *testing.T) {
 		t.Fatalf("install: %d %v", code, body)
 	}
 
-	// Simulate an external controller (or release-0.7 arm) appending a non-Swiss
-	// layer onto the live LLMService.
+	// Simulate an external controller appending a non-Swiss layer onto the live LLMService.
 	live, err := rig.c.Get(t.Context(), "models", "glm")
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +295,7 @@ func TestUpgradeAndRollbackCarryForwardThirdPartyLayers(t *testing.T) {
 		t.Fatal(err)
 	}
 	obj.Spec.Layers = append(obj.Spec.Layers, llmsvc.Layer{
-		Name:   "canary-system",
+		Name:   "external-override",
 		Values: map[string]any{"scaler": map[string]any{"enabled": false}},
 	})
 	patched, err := llmsvc.ToUnstructured(obj)
@@ -290,38 +307,84 @@ func TestUpgradeAndRollbackCarryForwardThirdPartyLayers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Normal upgrade must carry forward the non-Swiss layer.
+	// Read path returns unlimited unknown layers and preserves order.
+	readCode, readBody := get(t, rig.srv, "/api/releases/models/glm/plan")
+	if readCode != 200 {
+		t.Fatalf("read plan: %d %v", readCode, readBody)
+	}
+	readLayers, _ := readBody["layers"].(map[string]any)
+	if _, ok := readLayers["external-override"]; !ok {
+		t.Fatalf("read plan dropped non-Swiss layer: %v", readBody)
+	}
+	readOrder, _ := readBody["layerOrder"].([]any)
+	if len(readOrder) == 0 || readOrder[len(readOrder)-1] != "external-override" {
+		t.Fatalf("expected non-Swiss layer last in read layerOrder, got %v", readOrder)
+	}
+
+	// Write compose path stays strictly scoped to Swiss layers.
 	upCode, upBody := post(t, rig.srv, "/api/plans", map[string]any{
 		"fromRelease": "glm",
 		"namespace":   "models",
+		"overrides":   map[string]any{"replicaCount": 3},
 		"editsYAML":   "extraArgs:\n  - --keep-me\n",
 	})
 	if upCode != 200 {
 		t.Fatalf("upgrade plan: %d %v", upCode, upBody)
 	}
 	upLayers, _ := upBody["layers"].(map[string]any)
-	if _, ok := upLayers["canary-system"]; !ok {
-		t.Fatalf("upgrade dropped non-Swiss layer: %v", upBody)
+	if _, ok := upLayers["external-override"]; ok {
+		t.Fatalf("POST /api/plans should not compose non-Swiss layer: %v", upBody)
 	}
-	upOrder, _ := upBody["layerOrder"].([]any)
-	if len(upOrder) == 0 || upOrder[len(upOrder)-1] != "canary-system" {
-		t.Fatalf("expected non-Swiss layer last in layerOrder, got %v", upOrder)
+	if _, ok := upBody["layerOrder"]; ok {
+		t.Fatalf("canonical Swiss-only plan should omit layerOrder: %v", upBody)
 	}
 
-	// Rollback overlay must also carry forward the live non-Swiss layer onto an
-	// archived plan that predated it.
-	archPlan, err := rig.s.store.Plan(t.Context(), hash1)
-	if err != nil {
-		t.Fatal(err)
+	// Applying the upgrade preserves the live non-Swiss layer at the write boundary.
+	upHash, _ := upBody["hash"].(string)
+	diffCode, diffBody := post(t, rig.srv, "/api/diff", map[string]any{"planHash": upHash})
+	if diffCode != 200 {
+		t.Fatalf("diff: %d %v", diffCode, diffBody)
 	}
-	archClone := clonePlan(archPlan)
-	if err := rig.s.overlayAutoscale(t.Context(), "models", "glm", archClone); err != nil {
-		t.Fatalf("overlayAutoscale: %v", err)
+	applyCode, applyBody := post(t, rig.srv, "/api/apply", map[string]any{
+		"planHash":       upHash,
+		"expectRevision": asNum(diffBody["revision"]),
+	})
+	if applyCode != 200 {
+		t.Fatalf("apply: %d %v", applyCode, applyBody)
 	}
-	if _, ok := archClone.Layers["canary-system"]; !ok {
-		t.Fatalf("rollback overlay dropped live non-Swiss layer: %+v", archClone.Layers)
+	_, afterUp := rig.mustGet(t, "models", "glm")
+	if len(afterUp.Spec.Layers) == 0 || afterUp.Spec.Layers[len(afterUp.Spec.Layers)-1].Name != "external-override" {
+		t.Fatalf("upgrade did not preserve external-override last: %+v", afterUp.Spec.Layers)
 	}
-	if got := archClone.OrderedLayers(); len(got) == 0 || got[len(got)-1] != "canary-system" {
-		t.Fatalf("rollback overlay layer order = %v", got)
+	foundEdit := false
+	for _, l := range afterUp.Spec.Layers {
+		if l.Name == "edit" {
+			foundEdit = true
+		}
+	}
+	if !foundEdit {
+		t.Fatalf("upgrade did not apply Swiss edit layer: %+v", afterUp.Spec.Layers)
+	}
+
+	// Rollback also preserves the live non-Swiss layer while reverting Swiss layers.
+	revDiffCode, revDiffBody := post(t, rig.srv, "/api/releases/models/glm/revisions/1/diff", map[string]any{})
+	if revDiffCode != 200 {
+		t.Fatalf("revision diff: %d %v", revDiffCode, revDiffBody)
+	}
+	rbCode, rbBody := post(t, rig.srv, "/api/releases/models/glm/rollback", map[string]any{
+		"toRevision":     1,
+		"expectRevision": asNum(revDiffBody["revision"]),
+	})
+	if rbCode != 200 {
+		t.Fatalf("rollback: %d %v", rbCode, rbBody)
+	}
+	_, afterRB := rig.mustGet(t, "models", "glm")
+	if len(afterRB.Spec.Layers) == 0 || afterRB.Spec.Layers[len(afterRB.Spec.Layers)-1].Name != "external-override" {
+		t.Fatalf("rollback did not preserve external-override last: %+v", afterRB.Spec.Layers)
+	}
+	for _, l := range afterRB.Spec.Layers {
+		if l.Name == "edit" {
+			t.Fatalf("rollback did not revert Swiss edit layer: %+v", afterRB.Spec.Layers)
+		}
 	}
 }
