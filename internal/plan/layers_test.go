@@ -186,9 +186,13 @@ func TestUnknownLayersPreserveOrderAndFilesRoundTrip(t *testing.T) {
 	if _, ok := files["policy-override.yaml"]; !ok {
 		t.Fatalf("missing policy-override.yaml in files: %v", files)
 	}
+	files["status.yaml"] = "phase: applied\nrevision: 1\n"
 	back, err := FromFiles(files)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := back.Layers["status"]; ok {
+		t.Fatalf("FromFiles loaded status.yaml as a layer: %v", back.Layers)
 	}
 	if err := back.VerifyHash(); err != nil {
 		t.Fatalf("FromFiles hash mismatch: %v", err)
@@ -203,6 +207,63 @@ func TestUnknownLayersPreserveOrderAndFilesRoundTrip(t *testing.T) {
 			t.Fatalf("ValuesFiles[%d] = %q, want %q (full: %v)", i, gotFiles[i], wantFiles[i], gotFiles)
 		}
 	}
+}
+
+func TestFromFilesIgnoresSidecarYAMLFiles(t *testing.T) {
+	t.Run("canonical swiss plan ignores sidecars", func(t *testing.T) {
+		p := layered()
+		if err := p.ComputeHash(); err != nil {
+			t.Fatal(err)
+		}
+		files, err := p.Files("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["status.yaml"] = "phase: applied\nrevision: 1\n"
+		files["note.yaml"] = "message: sidecar\n"
+		back, err := FromFiles(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := back.Layers["status"]; ok {
+			t.Fatalf("status.yaml loaded as layer: %v", back.Layers)
+		}
+		if _, ok := back.Layers["note"]; ok {
+			t.Fatalf("note.yaml loaded as layer: %v", back.Layers)
+		}
+		if back.LayerOrder != nil {
+			t.Fatalf("canonical plan should keep LayerOrder nil, got %v", back.LayerOrder)
+		}
+		if err := back.VerifyHash(); err != nil {
+			t.Fatalf("FromFiles hash mismatch: %v", err)
+		}
+	})
+
+	t.Run("Files persists layerOrder without prior NormalizeLayerOrder", func(t *testing.T) {
+		p := layered()
+		p.Layers["third-party"] = values.Tree{"extra": "kept"}
+		if err := p.ComputeHash(); err != nil {
+			t.Fatal(err)
+		}
+		files, err := p.Files("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["status.yaml"] = "phase: applied\nrevision: 1\n"
+		back, err := FromFiles(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := back.Layers["status"]; ok {
+			t.Fatalf("status.yaml loaded as layer: %v", back.Layers)
+		}
+		if got, _ := values.Get(back.Values(), "extra"); got != "kept" {
+			t.Fatalf("third-party layer lost value: got %v", got)
+		}
+		if err := back.VerifyHash(); err != nil {
+			t.Fatalf("FromFiles hash mismatch: %v", err)
+		}
+	})
 }
 
 func canonicalTree(v any) string {

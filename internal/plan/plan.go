@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/modelsphere/swiss/internal/values"
 	"gopkg.in/yaml.v3"
@@ -367,7 +366,11 @@ func (p *Plan) Files(chartRoot string) (map[string]string, error) {
 	}
 
 	// The metadata carries no values: those are the files beside it.
+	// NormalizeLayerOrder before clearing Layers so non-Swiss layers are
+	// recorded in plan.yaml and recovered by FromFiles without scanning
+	// unrelated sidecar files such as status.yaml.
 	meta := *p
+	meta.NormalizeLayerOrder()
 	meta.Layers, meta.Helmfile = nil, ""
 	doc, err := meta.YAML()
 	if err != nil {
@@ -389,17 +392,28 @@ func FromFiles(files map[string]string) (*Plan, error) {
 	}
 	p.Helmfile = files[HelmfileFile]
 	p.Layers = map[string]values.Tree{}
-	for name, doc := range files {
-		if name == MetaFile || name == HelmfileFile || !strings.HasSuffix(name, ".yaml") {
-			continue
+	candidates := make([]string, 0, len(p.LayerOrder)+len(Layers))
+	seen := make(map[string]bool, len(p.LayerOrder)+len(Layers))
+	for _, layer := range p.LayerOrder {
+		if layer != "" && !seen[layer] {
+			seen[layer] = true
+			candidates = append(candidates, layer)
 		}
-		layer := strings.TrimSuffix(name, ".yaml")
-		if layer == "" {
+	}
+	for _, layer := range Layers {
+		if !seen[layer] {
+			seen[layer] = true
+			candidates = append(candidates, layer)
+		}
+	}
+	for _, layer := range candidates {
+		doc, ok := files[layer+".yaml"]
+		if !ok {
 			continue
 		}
 		var tree values.Tree
 		if err := yaml.Unmarshal([]byte(doc), &tree); err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
+			return nil, fmt.Errorf("%s.yaml: %w", layer, err)
 		}
 		if len(tree) > 0 {
 			p.Layers[layer] = tree
