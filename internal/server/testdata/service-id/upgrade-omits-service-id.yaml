@@ -1,0 +1,15 @@
+name: upgrade-omits-service-id
+description: a stored plan without serviceId round-trips when overrides change another field
+storedForm:
+  replicaCount: 2
+  priorityClassName: high
+request:
+  overrides:
+    replicaCount: 4
+    priorityClassName: high
+expect:
+  status: 200
+  release: r
+  form:
+    replicaCount: 4
+    priorityClassName: high

@@ -43,11 +43,11 @@ type planRequest struct {
 	Variant   string `json:"variant,omitempty"`
 	Release   string `json:"release,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
-	// ServiceID is the identity modelRoute, sloRequirement and the scaler all
-	// key off, and LocalPath overrides the site's path template. Both are form
-	// values; they are named here rather than left to Overrides because a
-	// deploy form should not have to know the key path.
+	// ServiceID must equal the release name. When Release is empty it names
+	// the release. It is not written into the form layer.
 	ServiceID string `json:"serviceId,omitempty"`
+	// LocalPath overrides the site's path template. Named here so a deploy
+	// form does not have to know the key path.
 	LocalPath string `json:"localPath,omitempty"`
 	// GPUProducts narrows the deploy to these accelerator products, any one of
 	// which will do. Named here rather than left to Overrides because the node
@@ -239,11 +239,6 @@ func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, erro
 		values.Merge(overrides, extra, values.LayerForm, nil)
 	}
 	values.Merge(overrides, req.Overrides, values.LayerForm, nil)
-	if req.ServiceID != "" {
-		if err := values.Set(overrides, "serviceId", req.ServiceID); err != nil {
-			return nil, err
-		}
-	}
 	if req.LocalPath != "" {
 		if err := values.Set(overrides, "model.localPath", req.LocalPath); err != nil {
 			return nil, err
@@ -341,6 +336,9 @@ func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, erro
 	}
 	p.AdditionalAnnotations = maps.Clone(req.AdditionalAnnotations)
 	p.Warnings = warnings
+	if err := checkServiceID(p, req.ServiceID); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -376,6 +374,7 @@ func (s *Server) carryForward(ctx context.Context, req planRequest) (planRequest
 		Variant:      prev.Source.Variant,
 		Release:      prev.Release.Name,
 		Namespace:    prev.Release.Namespace,
+		ServiceID:    req.ServiceID,
 		Overrides:    prev.Layers[values.LayerForm],
 		ChartVersion: req.ChartVersion,
 		runningChart: prev.Chart,
@@ -412,18 +411,6 @@ func (s *Server) carryForward(ctx context.Context, req planRequest) (planRequest
 	}
 	out.Overrides = req.Overrides
 	out.EditsYAML = req.EditsYAML
-	// The replaced form layer drops serviceId; keep the deployed one.
-	out.ServiceID = serviceIDOf(prev)
-	// serviceId is identity, not a setting: the route, the scaler and the SLO
-	// are all named after it. Changing it on an upgrade renames none of them --
-	// helm renders a new set under the new name and orphans the old ones, on a
-	// release that keeps its name either way. Refused rather than ignored, so a
-	// caller that meant it learns that a new service is a new deploy.
-	if req.ServiceID != "" && req.ServiceID != serviceIDOf(prev) {
-		return req, fmt.Errorf(
-			"serviceId cannot change on an upgrade: %s is deployed as %q, not %q -- deploy a new release to run a second service",
-			prev.Release.Name, serviceIDOf(prev), req.ServiceID)
-	}
 	if req.LocalPath != "" {
 		out.LocalPath = req.LocalPath
 	}
@@ -735,18 +722,48 @@ func (s *Server) recordedHF(ctx context.Context, prev *plan.Plan) (string, error
 	return m.Source.HF, nil
 }
 
-// serviceIDOf is the identity a release is deployed under. Read from the
-// composed values rather than the form layer alone: a plan whose form never set
-// one still runs under whatever the catalog or the chart named it, and that is
-// the name an upgrade has to keep. Falls back to the release name, which is
-// what a chart with no serviceId of its own uses.
-func serviceIDOf(p *plan.Plan) string {
-	if v, ok := values.Get(p.Values(), "serviceId"); ok {
-		if s, ok := v.(string); ok && s != "" {
-			return s
+// checkServiceID refuses an explicit serviceId other than the release name.
+// Only the request field and the form and edit layers count. An omitted,
+// empty, or non-string value is the chart default, the release name.
+func checkServiceID(p *plan.Plan, requested string) error {
+	release := ""
+	if p != nil {
+		release = p.Release.Name
+	}
+	if requested != "" && requested != release {
+		return serviceIDMismatch(requested, release)
+	}
+	if id, ok := explicitServiceID(p); ok && id != release {
+		return serviceIDMismatch(id, release)
+	}
+	return nil
+}
+
+func serviceIDMismatch(got, release string) error {
+	return fmt.Errorf("serviceId %q must equal the release name %q", got, release)
+}
+
+// explicitServiceID is a non-empty string serviceId in the form or edit
+// layer, edit winning. Empty and non-string values name nothing.
+func explicitServiceID(p *plan.Plan) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	merged := values.Tree{}
+	for _, layer := range []string{values.LayerForm, values.LayerEdit} {
+		if tree, ok := p.Layers[layer]; ok {
+			values.Merge(merged, tree, layer, nil)
 		}
 	}
-	return p.Release.Name
+	v, ok := values.Get(merged, "serviceId")
+	if !ok {
+		return "", false
+	}
+	s, ok := v.(string)
+	if !ok || s == "" {
+		return "", false
+	}
+	return s, true
 }
 
 // currentPlan is the plan a release was last deployed from, read from the

@@ -1,0 +1,11 @@
+name: upgrade-rejects-service-id
+description: a top-level serviceId different from the release is refused on upgrade
+storedForm:
+  replicaCount: 1
+request:
+  serviceId: other
+  overrides:
+    replicaCount: 2
+expect:
+  status: 400
+  errorContains: 'serviceId "other" must equal the release name "r"'

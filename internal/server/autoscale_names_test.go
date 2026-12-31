@@ -19,7 +19,6 @@ type nameCase struct {
 type nameInput struct {
 	Fn               string `json:"fn"`
 	Release          string `json:"release"`
-	ServiceID        string `json:"serviceId,omitempty"`
 	FullnameOverride string `json:"fullnameOverride,omitempty"`
 }
 
@@ -29,9 +28,6 @@ func TestAutoscaleNames(t *testing.T) {
 			Release: plan.Release{Name: tc.Input.Release, Namespace: "models"},
 			Layers:  map[string]values.Tree{values.LayerForm: {}},
 		}
-		if tc.Input.ServiceID != "" {
-			p.Layers[values.LayerForm]["serviceId"] = tc.Input.ServiceID
-		}
 		if tc.Input.FullnameOverride != "" {
 			p.Layers[values.LayerForm]["fullnameOverride"] = tc.Input.FullnameOverride
 		}
@@ -39,8 +35,6 @@ func TestAutoscaleNames(t *testing.T) {
 		switch tc.Input.Fn {
 		case "fullname":
 			got = fullnameOf(p, tc.Input.Release)
-		case "serviceId":
-			got = serviceIDOf(p)
 		case "autoscaleServiceId":
 			got = autoscaleServiceID(p)
 		default:

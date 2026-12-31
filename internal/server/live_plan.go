@@ -52,6 +52,9 @@ func (s *Server) composeLive(ctx context.Context, req planRequest) (*plan.Plan, 
 	if err = p.ComputeHash(); err != nil {
 		return nil, err
 	}
+	if err = checkServiceID(p, req.ServiceID); err != nil {
+		return nil, err
+	}
 	p.Helmfile, err = p.RenderHelmfile("")
 	return p, err
 }

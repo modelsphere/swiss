@@ -200,13 +200,20 @@ func TestFormLayerCarriesWhatTheUpgradeFormSeedsFrom(t *testing.T) {
 		t.Fatalf("status %d: %v", code, p)
 	}
 
+	rel := p["release"].(map[string]any)
+	if rel["name"] != "glm-53" {
+		t.Fatalf("release = %v, want the serviceId used as the name", rel["name"])
+	}
 	form := layerDoc(p, "form")
 	if len(form) == 0 {
 		t.Fatal("no form layer: the upgrade form would seed from nothing")
 	}
-	// Every field formFromPlan reads.
+	if _, ok := form["serviceId"]; ok {
+		t.Fatalf("serviceId was written into the form: %v", form["serviceId"])
+	}
+	// Every field formFromPlan reads, apart from serviceId, which is the release name.
 	for _, path := range []string{
-		"serviceId", "model.localPath", "replicaCount",
+		"model.localPath", "replicaCount",
 		"cart.enabled", "sloRequirement.enabled", "modelRoute.enabled",
 		"modelRoute.nginx.route", "tolerations", "affinity",
 	} {
@@ -234,9 +241,7 @@ func hasPath(doc map[string]any, path string) bool {
 	return true
 }
 
-// serviceId names the route, the scaler and the SLO. An upgrade that changed it
-// would leave the old objects orphaned under a release that kept its name, so
-// the request is refused rather than quietly carried out.
+// serviceId is the release name. A different one is refused.
 func TestUpgradeRefusesAServiceIDChange(t *testing.T) {
 	probe := deployed(t, planRequest{Model: "qwen3.6-35b-a3b", Release: "r", ServiceID: "r"})
 	srv, _ := deployServerWith(t, probe, true)
@@ -249,16 +254,16 @@ func TestUpgradeRefusesAServiceIDChange(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400: %v", code, out)
 	}
-	if msg, _ := out["error"].(string); !strings.Contains(msg, "serviceId cannot change") {
+	if msg, _ := out["error"].(string); !strings.Contains(msg, `serviceId "r-renamed" must equal the release name "r"`) {
 		t.Fatalf("the refusal must say what is wrong, got %q", msg)
 	}
 }
 
-// Overrides replace the form layer, which is where serviceId lived. Omitting
-// it must not rename the service to the release: the deployed id is identity.
+// Overrides replace the form layer. Omitting serviceId must not invent one.
 func TestUpgradeKeepsServiceIDWhenTheFormOmitsIt(t *testing.T) {
 	probe := deployed(t, planRequest{
-		Model: "qwen3.6-35b-a3b", Release: "r", ServiceID: "svc",
+		Model: "qwen3.6-35b-a3b", Release: "r",
+		Overrides: values.Tree{"replicaCount": 1},
 	})
 	srv, _ := deployServerWith(t, probe, true)
 
@@ -269,8 +274,12 @@ func TestUpgradeKeepsServiceIDWhenTheFormOmitsIt(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("status %d: %v", code, up)
 	}
-	if got := planValues(up)["serviceId"]; got != "svc" {
-		t.Fatalf("serviceId = %v, want the deployed svc", got)
+	form := layerDoc(up, "form")
+	if _, ok := form["serviceId"]; ok {
+		t.Fatalf("form gained serviceId: %v", form)
+	}
+	if form["replicaCount"] != float64(2) {
+		t.Fatalf("replicaCount = %v", form["replicaCount"])
 	}
 	rel := up["release"].(map[string]any)
 	if rel["name"] != "r" {
@@ -278,9 +287,8 @@ func TestUpgradeKeepsServiceIDWhenTheFormOmitsIt(t *testing.T) {
 	}
 }
 
-// The upgrade form posts every field it shows, serviceId included. Sending the
-// deployed value back is what "unchanged" looks like on the wire, so it must
-// not be read as an attempt to rename anything.
+// Sending the release name back as serviceId is not a rename, and it is not
+// copied into the form.
 func TestUpgradeAcceptsTheDeployedServiceID(t *testing.T) {
 	probe := deployed(t, planRequest{Model: "qwen3.6-35b-a3b", Release: "r", ServiceID: "r"})
 	srv, _ := deployServerWith(t, probe, true)
@@ -293,7 +301,11 @@ func TestUpgradeAcceptsTheDeployedServiceID(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("status %d: %v", code, up)
 	}
-	if got := planValues(up)["serviceId"]; got != "r" {
-		t.Fatalf("serviceId = %v, want it carried through unchanged", got)
+	form := layerDoc(up, "form")
+	if _, ok := form["serviceId"]; ok {
+		t.Fatalf("serviceId was written into the form: %v", form)
+	}
+	if form["replicaCount"] != float64(2) {
+		t.Fatalf("replicaCount = %v", form["replicaCount"])
 	}
 }

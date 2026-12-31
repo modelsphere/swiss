@@ -710,7 +710,7 @@ func TestRunsAreRecorded(t *testing.T) {
 	}
 }
 
-func TestServiceIDAndLocalPathAreFirstClassFormFields(t *testing.T) {
+func TestLocalPathIsAFormFieldAndServiceIDIsNotInjected(t *testing.T) {
 	srv, _ := deployServer(t, true)
 	code, body := post(t, srv, "/api/plans", map[string]any{
 		"model":     "qwen3.6-35b-a3b",
@@ -721,17 +721,22 @@ func TestServiceIDAndLocalPathAreFirstClassFormFields(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("status %d: %v", code, body)
 	}
-	vals := planValues(body)
-	if vals["serviceId"] != "fallback-qwen-01" {
-		t.Errorf("serviceId = %v", vals["serviceId"])
+	rel := body["release"].(map[string]any)
+	if rel["name"] != "fallback-qwen-01" {
+		t.Fatalf("release = %v", rel["name"])
 	}
-	model := vals["model"].(map[string]any)
+	if _, ok := planValues(body)["serviceId"]; ok {
+		t.Errorf("serviceId was written into the plan: %v", planValues(body)["serviceId"])
+	}
+	if layerOf(body, "serviceId") != "" {
+		t.Errorf("serviceId layer = %q, want it absent", layerOf(body, "serviceId"))
+	}
+	model := planValues(body)["model"].(map[string]any)
 	if model["localPath"] != "/mnt/disk1/models/moved" {
 		t.Errorf("localPath = %v", model["localPath"])
 	}
-	if layerOf(body, "serviceId") != "form" || layerOf(body, "model.localPath") != "form" {
-		t.Errorf("both must be attributed to the form: %v / %v",
-			layerOf(body, "serviceId"), layerOf(body, "model.localPath"))
+	if layerOf(body, "model.localPath") != "form" {
+		t.Errorf("localPath layer = %q, want form", layerOf(body, "model.localPath"))
 	}
 }
 
@@ -808,8 +813,11 @@ func TestUpgradeCarriesTheFormLayerForward(t *testing.T) {
 		t.Fatalf("status %d: %v", code, up)
 	}
 	vals := planValues(up)
-	if vals["serviceId"] != "fallback-qwen-01" || vals["replicaCount"] != float64(3) {
+	if vals["replicaCount"] != float64(3) {
 		t.Fatalf("form layer not carried: %v", vals)
+	}
+	if _, ok := layerDoc(up, "form")["serviceId"]; ok {
+		t.Fatalf("upgrade injected serviceId: %v", layerDoc(up, "form"))
 	}
 	src := up["source"].(map[string]any)
 	if src["model"] != "qwen3.6-35b-a3b" || src["variant"] != "sglang-tp2-h100" {
@@ -1008,8 +1016,11 @@ func TestUpgradeNeedsNoDatabase(t *testing.T) {
 		t.Fatalf("upgrade must recompose with no database rows: %d %v", code, up)
 	}
 	vals := planValues(up)
-	if vals["replicaCount"] != float64(3) || vals["serviceId"] != "glm-53" {
+	if vals["replicaCount"] != float64(3) {
 		t.Fatalf("the form layer did not survive the cluster round trip: %v", vals)
+	}
+	if _, ok := layerDoc(up, "form")["serviceId"]; ok {
+		t.Fatalf("upgrade injected serviceId: %v", layerDoc(up, "form"))
 	}
 }
 
