@@ -210,6 +210,9 @@ func clonePlan(p *plan.Plan) *plan.Plan {
 	for k, v := range p.Layers {
 		cp.Layers[k] = cloneTree(v)
 	}
+	if p.LayerOrder != nil {
+		cp.LayerOrder = append([]string(nil), p.LayerOrder...)
+	}
 	if p.Warnings != nil {
 		cp.Warnings = append([]string(nil), p.Warnings...)
 	}

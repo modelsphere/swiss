@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/modelsphere/swiss/internal/plan"
@@ -34,7 +35,7 @@ func FromPlan(p *plan.Plan, action, note string) (*unstructured.Unstructured, er
 	}
 
 	var layers []Layer
-	for _, name := range plan.Layers {
+	for _, name := range p.OrderedLayers() {
 		tree := p.Layers[name]
 		if len(tree) == 0 {
 			continue
@@ -130,6 +131,18 @@ func IsExternal(u *unstructured.Unstructured) bool {
 	return true
 }
 
+func isCanonicalLayerOrder(order []string) bool {
+	prev := -1
+	for _, name := range order {
+		idx := slices.Index(plan.Layers, name)
+		if idx <= prev {
+			return false
+		}
+		prev = idx
+	}
+	return true
+}
+
 // ToPlan is the inverse of FromPlan. The hash is computed over the live spec;
 // a stale plan-hash annotation is EditedInPlace and does not fail the read.
 // The helmfile is regenerated the way compose does.
@@ -143,6 +156,7 @@ func ToPlan(u *unstructured.Unstructured) (*plan.Plan, error) {
 	}
 
 	layers := map[string]values.Tree{}
+	var order []string
 	for _, layer := range obj.Spec.Layers {
 		if layer.Name == "" || len(layer.Values) == 0 {
 			continue
@@ -151,10 +165,14 @@ func ToPlan(u *unstructured.Unstructured) (*plan.Plan, error) {
 		if err != nil {
 			return nil, fmt.Errorf("layer %s: %w", layer.Name, err)
 		}
+		if _, exists := layers[layer.Name]; !exists {
+			order = append(order, layer.Name)
+		}
 		layers[layer.Name] = tree
 	}
 	if len(layers) == 0 {
 		layers = nil
+		order = nil
 	}
 
 	ann := u.GetAnnotations()
@@ -175,6 +193,9 @@ func ToPlan(u *unstructured.Unstructured) (*plan.Plan, error) {
 		},
 		Profile: ann[AnnProfile],
 		Layers:  layers,
+	}
+	if !isCanonicalLayerOrder(order) {
+		p.LayerOrder = order
 	}
 	if m := obj.Spec.Model; m != nil {
 		p.Source.Model = m.Name

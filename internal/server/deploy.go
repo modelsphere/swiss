@@ -33,7 +33,10 @@ type planRequest struct {
 	// layer; with none, the stored form layer is kept. Model and variant come
 	// from its plan, and only the catalog layer moves.
 	FromRelease string `json:"fromRelease,omitempty"`
-	ReuseSource bool   `json:"reuseSource,omitempty"`
+	// ReuseSource is unused and ignored.
+	//
+	// Deprecated: retained for API v1 compatibility; scheduled for removal in v2.
+	ReuseSource bool `json:"reuseSource,omitempty"`
 	// Catalog names the configured catalog to compose from. Required when the
 	// site lists several. An upgrade naming none stays on the one its release
 	// came from; naming another moves the release there, same model id.
@@ -82,8 +85,8 @@ type planRequest struct {
 	// chart.Resolve does.
 	ChartVersion string `json:"chartVersion,omitempty"`
 	// AdditionalAnnotations are client-owned annotations. Nil means the field
-	// was omitted: an upgrade or reuseSource keeps the release's. An empty
-	// map clears them. Only allowlisted keys are accepted.
+	// was omitted: an upgrade keeps the release's. An empty map clears them.
+	// Only allowlisted keys are accepted.
 	AdditionalAnnotations map[string]string `json:"additionalAnnotations,omitempty"`
 
 	// Set by carryForward, never by the caller.
@@ -180,9 +183,6 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 func (s *Server) compose(ctx context.Context, req planRequest) (*plan.Plan, error) {
 	if err := llmsvc.CheckAdditionalAnnotations(req.AdditionalAnnotations); err != nil {
 		return nil, err
-	}
-	if req.ReuseSource {
-		return s.composeLive(ctx, req)
 	}
 	if req.FromRelease != "" {
 		var err error

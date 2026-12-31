@@ -660,13 +660,33 @@ func (s *Server) handleNodeGPUs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func extensionAnnotations(u *unstructured.Unstructured) map[string]string {
+	if u == nil {
+		return nil
+	}
+	anns := u.GetAnnotations()
+	if len(anns) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range anns {
+		if !strings.HasPrefix(k, llmsvc.SwissExtensionAnnotationPrefix) || len(k) == len(llmsvc.SwissExtensionAnnotationPrefix) {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[k] = v
+	}
+	return out
+}
+
 type deployment struct {
-	CanaryState llmsvc.CanaryState `json:"canaryState,omitempty"`
-	UID         string             `json:"uid,omitempty"`
-	Release     string             `json:"release"`
-	Namespace   string             `json:"namespace"`
-	Chart       string             `json:"chart,omitempty"`
-	Status      string             `json:"status,omitempty"`
+	UID       string `json:"uid,omitempty"`
+	Release   string `json:"release"`
+	Namespace string `json:"namespace"`
+	Chart     string `json:"chart,omitempty"`
+	Status    string `json:"status,omitempty"`
 	// Revision is helm's. Omitted when there is none, so an uninstalling row
 	// whose release is already gone does not report 0.
 	Revision int    `json:"revision,omitempty"`
@@ -690,13 +710,20 @@ type deployment struct {
 	// Backend is helm or llmsvc. External is an LLMService swiss did not
 	// write. EditedInPlace is a swiss object whose plan-hash annotation
 	// does not match the live spec. CleanupPending means both records still exist.
-	Backend        string                   `json:"backend"`
-	External       bool                     `json:"external,omitempty"`
-	EditedInPlace  bool                     `json:"editedInPlace,omitempty"`
-	ManagedBy      *llmsvc.CanaryOwner      `json:"managedBy,omitempty"`
-	AssignedTo     *llmsvc.CanaryAssignment `json:"assignedTo,omitempty"`
-	CleanupPending bool                     `json:"cleanupPending,omitempty"`
-	Deletion       *llmDeletionView         `json:"deletion,omitempty"`
+	Backend       string            `json:"backend"`
+	External      bool              `json:"external,omitempty"`
+	EditedInPlace bool              `json:"editedInPlace,omitempty"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
+	// CanaryState, ManagedBy, and AssignedTo are unused and always omitted.
+	//
+	// Deprecated: swiss no longer interprets Canary metadata; use
+	// annotations["swiss.modelsphere.dev/ext.*"] or the Canary plugin API.
+	// Scheduled for removal in v2.
+	CanaryState    string           `json:"canaryState,omitempty"`
+	ManagedBy      any              `json:"managedBy,omitempty"`
+	AssignedTo     any              `json:"assignedTo,omitempty"`
+	CleanupPending bool             `json:"cleanupPending,omitempty"`
+	Deletion       *llmDeletionView `json:"deletion,omitempty"`
 
 	// What the plan recorded about its catalog, for finding the configured
 	// catalog the release belongs to.
@@ -777,8 +804,8 @@ func (s *Server) deploymentFromService(ctx context.Context, ref deployRef) *depl
 	u := ref.obj
 	d := &deployment{
 		Release: u.GetName(), Namespace: u.GetNamespace(), UID: string(u.GetUID()),
-		Backend: backendLLMSVC, External: llmsvc.IsExternal(u), CleanupPending: ref.cleanup, CanaryState: llmsvc.CanaryRelationship(u),
-		ManagedBy: llmsvc.CanaryOwnership(u), AssignedTo: llmsvc.CanaryAssigned(u),
+		Backend: backendLLMSVC, External: llmsvc.IsExternal(u), CleanupPending: ref.cleanup,
+		Annotations: extensionAnnotations(u),
 	}
 	obj, err := llmsvc.FromUnstructured(u)
 	if err != nil {

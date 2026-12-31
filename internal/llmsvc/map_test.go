@@ -102,6 +102,49 @@ func TestAutoscaleLayerRoundTripsLast(t *testing.T) {
 	if !ok || n != 3 {
 		t.Fatalf("replicaCount = %v", got)
 	}
+	if len(back.LayerOrder) != 0 {
+		t.Fatalf("canonical Swiss layers must omit LayerOrder, got %v", back.LayerOrder)
+	}
+}
+
+func TestUnknownThirdPartyLayersRoundTripInExactOrder(t *testing.T) {
+	u, err := ToUnstructured(&LLMService{Spec: Spec{
+		Chart: ChartSpec{Name: "vllm", Repo: "oci://example/charts", Version: "1.0.0"},
+		Layers: []Layer{
+			{Name: "form", Values: map[string]any{"replicaCount": 1, "scaler": map[string]any{"enabled": true}, "modelRoute": map[string]any{"nginx": map[string]any{"route": "arm-name"}}}},
+			{Name: "external-override", Values: map[string]any{"scaler": map[string]any{"enabled": false}, "modelRoute": map[string]any{"nginx": map[string]any{"route": "production-route"}}}},
+			{Name: "custom-policy", Values: map[string]any{"replicaCount": 4}},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := ToPlan(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{"form", "external-override", "custom-policy"}
+	if !reflect.DeepEqual(p.OrderedLayers(), wantOrder) {
+		t.Fatalf("OrderedLayers = %v, want %v", p.OrderedLayers(), wantOrder)
+	}
+	v := p.Values()
+	if v["scaler"].(map[string]any)["enabled"] != false ||
+		v["modelRoute"].(map[string]any)["nginx"].(map[string]any)["route"] != "production-route" {
+		t.Fatalf("unknown layer ignored in Values(): %v", v)
+	}
+	if n, ok := asWhole(v["replicaCount"]); !ok || n != 4 {
+		t.Fatalf("last third-party layer did not win: %v", v["replicaCount"])
+	}
+	if p.LayerOf("scaler.enabled") != "external-override" || p.LayerOf("replicaCount") != "custom-policy" {
+		t.Fatalf("unexpected LayerOf: scaler=%q replicaCount=%q", p.LayerOf("scaler.enabled"), p.LayerOf("replicaCount"))
+	}
+	out, err := FromPlan(p, "upgrade", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := layerNames(t, out); !reflect.DeepEqual(got, wantOrder) {
+		t.Fatalf("FromPlan layer order = %v, want %v", got, wantOrder)
+	}
 }
 
 func asWhole(v any) (int, bool) {
@@ -355,6 +398,13 @@ func TestExternalLLMServiceMaps(t *testing.T) {
 	}
 	if p.CreateNamespace {
 		t.Fatal("createNamespace was invented")
+	}
+
+	// Extension annotations under swiss.modelsphere.dev/ext.* keep the object
+	// Swiss-managed (not external).
+	u.SetAnnotations(map[string]string{SwissExtensionAnnotationPrefix + "example": `{"state":"referenced"}`})
+	if IsExternal(u) {
+		t.Fatal("extension annotation must remain swiss-managed")
 	}
 
 	// A swiss annotation, even without a plan hash, is not external.

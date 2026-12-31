@@ -13,10 +13,24 @@
 A deploy control plane for the sglang and vllm charts. Design and rationale:
 [`docs/architecture.md`](docs/architecture.md). Building and testing: [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
+## Scope
+
+`swiss` is a single-cluster deploy control plane for LLM inference releases.
+
+**What swiss does**
+- Read model catalogs and compose layered deploy plans against a cluster's site profile and GPUs.
+- Install, upgrade, diff, roll back and uninstall releases (via Helm or `LLMService`), with history and audit logs.
+- Report release status, routes and GPU inventory.
+- Pass through opaque extension annotations and leave unknown layers intact so other systems can build on top of it.
+
+**What swiss does not do**
+- Higher-level orchestration or traffic workflows (canary, routing policies, scheduling).
+- Reconciling workloads or third-party CRDs — that belongs to the operators in the cluster.
+- Acting as a general Kubernetes API proxy or a multi-cluster control plane.
+
 ## Configure
 
-One document, read by both binaries. Found via `--config`, `$SWISS_CONFIG`,
-`./swiss.yaml`, `~/.config/swiss/swiss.yaml`.
+Found via `--config`, `$SWISS_CONFIG`, `./swiss.yaml`, `~/.config/swiss/swiss.yaml`.
 
 ```yaml
 catalog: https://modelsphere.github.io/model-catalog/   # the default when left out
@@ -28,29 +42,6 @@ server:
   addr: ":8080"
   allowDeploy: false
 ```
-
-The CLI works without one (`--catalog` / `--profile`, the catalog defaulting to
-`https://modelsphere.github.io/model-catalog/`); swissd requires one.
-
-## CLI
-
-```sh
-go build -o swiss ./cmd/swiss
-
-swiss catalog list
-swiss catalog show kimi-k2.5
-
-swiss plan --model qwen3.6-35b-a3b --release fallback-qwen-01 \
-           --service-id fallback-qwen-01 --explain
-swiss plan   --model qwen3.6-35b-a3b --release fallback-qwen-01 -o plan.json
-
-swiss render  --plan plan.json     # helm template; values.schema.json runs here
-swiss diff    --plan plan.json     # exit 2 when something would change
-swiss apply   --plan plan.json     # release must exist
-swiss install --plan plan.json     # release must not exist
-```
-
-`--explain` shows which layer set each value. `emit` is not implemented.
 
 ## Server
 
@@ -68,7 +59,7 @@ PUT  /api/profile
 POST /api/plans /api/diff /api/apply /api/install     (allowDeploy only)
 ```
 
-`applyWith` on the site profile chooses the backend for a new install: `helm` (the default when the field is omitted) or `llmsvc` when the LLMService CRD is served. A release already in the cluster stays on the backend that owns it. `llmsvc` requires the plan's `source.schema` to be v2; empty means v1 and is rejected with 400 and nothing is written. Helm accepts v1 and v2. The CLI `swiss install` and `swiss apply` stay on helm. See [docs/architecture.md](docs/architecture.md).
+`applyWith` on the site profile chooses the backend for a new install: `helm` (the default when the field is omitted) or `llmsvc` when the LLMService CRD is served. A release already in the cluster stays on the backend that owns it. `llmsvc` requires the plan's `source.schema` to be v2; empty means v1 and is rejected with 400 and nothing is written. Helm accepts v1 and v2. See [docs/architecture.md](docs/architecture.md).
 
 ## Deploy
 

@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/modelsphere/swiss/internal/values"
@@ -38,6 +39,11 @@ type Plan struct {
 	// and no separate copy of the form's or the editor's input, because those
 	// are two of these documents.
 	Layers map[string]values.Tree `json:"layers,omitempty"`
+
+	// LayerOrder records non-canonical layer merge order (such as third-party
+	// layers read from a live LLMService). Omitted when all layers are Swiss
+	// layers in canonical Layers order so existing plans stay wire-identical.
+	LayerOrder []string `json:"layerOrder,omitempty"`
 
 	// CreateNamespace passes --create-namespace to helm.
 	//
@@ -152,12 +158,11 @@ func (p *Plan) VerifyHash() error {
 	return nil
 }
 
-// Values is the document helm receives: the union of the layers. They are
-// disjoint, so this does not depend on merge order and cannot drift from what
-// compose produced the way a separately stored copy could.
+// Values is the document helm receives: the merge of layers in OrderedLayers
+// order, last writer wins.
 func (p *Plan) Values() values.Tree {
 	out := values.Tree{}
-	for _, layer := range Layers {
+	for _, layer := range p.OrderedLayers() {
 		if tree, ok := p.Layers[layer]; ok {
 			values.Merge(out, tree, layer, nil)
 		}
@@ -167,12 +172,13 @@ func (p *Plan) Values() values.Tree {
 
 // LayerOf is the layer whose value for a path survived. Several documents may
 // set one path -- that is what overriding is -- so this reads them back to
-// front: the last writer in Layers order is the one that won.
+// front: the last writer in OrderedLayers order is the one that won.
 func (p *Plan) LayerOf(path string) string {
-	for i := len(Layers) - 1; i >= 0; i-- {
-		if tree, ok := p.Layers[Layers[i]]; ok {
+	order := p.OrderedLayers()
+	for i := len(order) - 1; i >= 0; i-- {
+		if tree, ok := p.Layers[order[i]]; ok {
 			if _, found := values.Get(tree, path); found {
-				return Layers[i]
+				return order[i]
 			}
 		}
 	}
@@ -202,7 +208,7 @@ type Shadow struct {
 // report ever prints.
 func (p *Plan) Shadowed() []Shadow {
 	setters := map[string][]string{}
-	for _, layer := range Layers {
+	for _, layer := range p.OrderedLayers() {
 		tree, ok := p.Layers[layer]
 		if !ok {
 			continue
@@ -225,7 +231,7 @@ func (p *Plan) Shadowed() []Shadow {
 // ByLayer lists the paths each layer set, for display.
 func (p *Plan) ByLayer() map[string][]string {
 	out := map[string][]string{}
-	for _, layer := range Layers {
+	for _, layer := range p.OrderedLayers() {
 		tree, ok := p.Layers[layer]
 		if !ok {
 			continue
@@ -252,8 +258,25 @@ func (p *Plan) YAML() ([]byte, error) {
 	return yaml.Marshal(doc)
 }
 
-// Layers are the values documents a release is applied through, in merge order.
-var Layers = []string{values.LayerDefaults, values.LayerCatalog, values.LayerSite, values.LayerDerived, values.LayerForm, values.LayerEdit, values.LayerAutoscale, values.LayerCanarySystem}
+// Layers are the Swiss-owned values documents a release is applied through, in
+// canonical merge order. Third-party layers are preserved alongside them via
+// Plan.LayerOrder and OrderedLayers.
+var Layers = []string{values.LayerDefaults, values.LayerCatalog, values.LayerSite, values.LayerDerived, values.LayerForm, values.LayerEdit, values.LayerAutoscale}
+
+// IsSwissLayer reports whether name is one of Swiss's own layers.
+func IsSwissLayer(name string) bool {
+	return slices.Contains(Layers, name)
+}
+
+// OrderedLayers returns the layer merge order: explicit LayerOrder when set
+// (e.g. from an LLMService's spec.layers list), otherwise Swiss's canonical
+// Layers list.
+func (p *Plan) OrderedLayers() []string {
+	if p != nil && len(p.LayerOrder) > 0 {
+		return p.LayerOrder
+	}
+	return Layers
+}
 
 // LayerValues splits the composed values by the layer that set each path, so a
 // release is applied through one document per layer rather than one merged file.
@@ -262,10 +285,9 @@ func (p *Plan) LayerValues() map[string]values.Tree { return p.Layers }
 
 // ValuesFiles names the documents LayerValues produces, in merge order.
 func (p *Plan) ValuesFiles() []string {
-	present := p.LayerValues()
 	var out []string
-	for _, layer := range Layers {
-		if _, ok := present[layer]; ok {
+	for _, layer := range p.OrderedLayers() {
+		if _, ok := p.Layers[layer]; ok {
 			out = append(out, layer+".yaml")
 		}
 	}
@@ -323,7 +345,7 @@ func FromFiles(files map[string]string) (*Plan, error) {
 	}
 	p.Helmfile = files[HelmfileFile]
 	p.Layers = map[string]values.Tree{}
-	for _, layer := range Layers {
+	for _, layer := range p.OrderedLayers() {
 		doc, ok := files[layer+".yaml"]
 		if !ok {
 			continue

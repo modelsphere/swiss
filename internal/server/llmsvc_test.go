@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1282,13 +1284,14 @@ func TestLLMStatusPlanPhase(t *testing.T) {
 
 func TestMergeReleaseAnnotations(t *testing.T) {
 	cur := map[string]string{
-		llmsvc.AnnNote:           "old note",
-		llmsvc.AnnAction:         "install",
-		llmsvc.AnnPlanHash:       "sha256:old",
-		llmsvc.AnnForceConflicts: "3",
-		llmsvc.AnnDeletionPolicy: "Orphan",
+		llmsvc.AnnNote:                                     "old note",
+		llmsvc.AnnAction:                                   "install",
+		llmsvc.AnnPlanHash:                                 "sha256:old",
+		llmsvc.AnnForceConflicts:                           "3",
+		llmsvc.AnnDeletionPolicy:                           "Orphan",
+		llmsvc.SwissExtensionAnnotationPrefix + "ext":      "{}",
 		"kubectl.kubernetes.io/last-applied-configuration": "{}",
-		"example.com/owner": "alice",
+		"example.com/owner":                                "alice",
 	}
 	cur[llmsvc.AnnSkipSchemaValidation] = "true"
 	fresh := map[string]string{
@@ -1314,7 +1317,7 @@ func TestMergeReleaseAnnotations(t *testing.T) {
 	if got[llmsvc.AnnAction] != "apply" || got[llmsvc.AnnPlanHash] != "sha256:new" || got[llmsvc.AnnProfile] != "prod" {
 		t.Fatalf("swiss set %v", got)
 	}
-	if got[llmsvc.AnnDeletionPolicy] != "Orphan" || got["example.com/owner"] != "alice" || got["kubectl.kubernetes.io/last-applied-configuration"] != "{}" {
+	if got[llmsvc.AnnDeletionPolicy] != "Orphan" || got[llmsvc.SwissExtensionAnnotationPrefix+"ext"] != "{}" || got["example.com/owner"] != "alice" || got["kubectl.kubernetes.io/last-applied-configuration"] != "{}" {
 		t.Fatalf("unowned annotations %v", got)
 	}
 	forced := mergeReleaseAnnotations(cur, fresh, "5")
@@ -1326,6 +1329,138 @@ func TestMergeReleaseAnnotations(t *testing.T) {
 	}
 	if mergeReleaseAnnotations(nil, nil, "") != nil {
 		t.Fatal("empty merge should be nil")
+	}
+}
+
+func TestMergeReleaseLayers(t *testing.T) {
+	swissOnly := []any{
+		map[string]any{"name": "defaults", "values": map[string]any{"a": 1}},
+		map[string]any{"name": "form", "values": map[string]any{"b": 2}},
+	}
+	if got := mergeReleaseLayers(swissOnly, swissOnly); got != nil {
+		t.Fatalf("expected nil for swiss-only layers, got %v", got)
+	}
+	cur := []any{
+		map[string]any{"name": "defaults", "values": map[string]any{"a": 1}},
+		map[string]any{"name": "ext-before-form", "values": map[string]any{"x": 1}},
+		map[string]any{"name": "form", "values": map[string]any{"b": 2}},
+		map[string]any{"name": "ext-last", "values": map[string]any{"y": 2}},
+	}
+	fresh := []any{
+		map[string]any{"name": "defaults", "values": map[string]any{"a": 9}},
+		map[string]any{"name": "form", "values": map[string]any{"b": 8}},
+		map[string]any{"name": "edit", "values": map[string]any{"c": 3}},
+	}
+	merged := mergeReleaseLayers(cur, fresh)
+	var names []string
+	for _, raw := range merged {
+		names = append(names, raw.(map[string]any)["name"].(string))
+	}
+	want := []string{"defaults", "ext-before-form", "form", "edit", "ext-last"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("merged order = %v, want %v", names, want)
+	}
+	if merged[0].(map[string]any)["values"].(map[string]any)["a"] != 9 {
+		t.Fatalf("swiss layer not updated: %v", merged[0])
+	}
+}
+
+func TestLLMExtensionAnnotations(t *testing.T) {
+	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
+	extKey := llmsvc.SwissExtensionAnnotationPrefix + "example"
+	u := llmObject("models", "demo", map[string]string{
+		llmsvc.AnnProfile:                     "prod",
+		llmsvc.AnnInputs:                      `[{"key":"k","value":"v"}]`,
+		llmsvc.SwissExtensionAnnotationPrefix: "ignored",
+		extKey:                                `{"role":"arm"}`,
+		"example.modelsphere.dev/assignment":  `{"name":"demo"}`,
+	})
+	u.SetUID("demo-uid")
+	u.SetLabels(map[string]string{llmsvc.SwissAnnotationPrefix + "phase": "applied", "example.com/k": "v"})
+	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "example.com/v1", Kind: "Parent", Name: "p", UID: "p-uid"}})
+	if _, err := rig.c.Create(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/deployments", "/api/releases/models/demo/status"} {
+		code, body := get(t, rig.srv, path)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", path, code, body)
+		}
+		if path == "/api/deployments" {
+			body = body["deployments"].([]any)[0].(map[string]any)
+		}
+		for _, dropped := range []string{"labels", "ownerReferences", "canaryState", "managedBy", "assignedTo"} {
+			if _, ok := body[dropped]; ok {
+				t.Fatalf("%s unexpectedly exposed %s: %v", path, dropped, body)
+			}
+		}
+		anns, _ := body["annotations"].(map[string]any)
+		if body["uid"] != "demo-uid" || len(anns) != 1 || anns[extKey] != `{"role":"arm"}` {
+			t.Fatalf("%s unexpected payload: %v", path, body)
+		}
+	}
+}
+
+func TestLLMUninstallConflictRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		status, attempts int
+	}{
+		{"status update", 200, 2},
+		{"repeated conflict", 409, 2},
+		{"replacement", 409, 1},
+		{"gone", 404, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := llmProbe()
+			labels := map[string]map[string]string{}
+			seedLLMPlan(t, &probe, labels, &uninstallCase{Namespace: "models", Release: "ordinary"})
+			ref := planRef("models", "ordinary")
+			before := maps.Clone(probe.Maps[ref])
+			rig := startRig(t, probe, true, false, backendLLMSVC)
+			base := rig.s.probe.(*cluster.Fake)
+			rig.s.SetWriter(&llmMirrorWriter{fakeWriter: rig.w, probe: base, labels: labels})
+			u := llmObject("models", "ordinary", nil)
+			u.SetUID("original")
+			u.SetResourceVersion("17")
+			if _, err := rig.c.Create(t.Context(), u); err != nil {
+				t.Fatal(err)
+			}
+			attempts := 0
+			gr := schema.GroupResource{Group: llmsvc.Group, Resource: llmsvc.Resource}
+			rig.dyn.PrependReactor("delete", "llmservices", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				attempts++
+				pre := a.(k8stesting.DeleteAction).GetDeleteOptions().Preconditions
+				rv := "17"
+				if attempts == 2 {
+					rv = "18"
+				}
+				if pre == nil || pre.UID == nil || *pre.UID != "original" || pre.ResourceVersion == nil || *pre.ResourceVersion != rv {
+					t.Errorf("attempt %d: unsafe delete preconditions %+v", attempts, pre)
+				}
+				if attempts > 1 && tc.name != "repeated conflict" {
+					return false, nil, nil
+				}
+				if tc.name == "gone" {
+					_ = rig.dyn.Tracker().Delete(llmsvc.GVR, "models", "ordinary")
+					return true, nil, apierrors.NewConflict(gr, "ordinary", fmt.Errorf("stale"))
+				}
+				fresh := u.DeepCopy()
+				fresh.SetResourceVersion("18")
+				if tc.name == "replacement" {
+					fresh.SetUID("replacement")
+				}
+				_ = rig.dyn.Tracker().Update(llmsvc.GVR, fresh, "models")
+				return true, nil, apierrors.NewConflict(gr, "ordinary", fmt.Errorf("stale"))
+			})
+			code, body := del(t, rig.srv, "/api/releases/models/ordinary")
+			if code != tc.status || attempts != tc.attempts {
+				t.Fatalf("status=%d (want %d) attempts=%d (want %d) body=%v", code, tc.status, attempts, tc.attempts, body)
+			}
+			if tc.status != 200 && !maps.Equal(base.Maps[ref], before) {
+				t.Fatalf("plan not restored: %v", base.Maps[ref])
+			}
+		})
 	}
 }
 

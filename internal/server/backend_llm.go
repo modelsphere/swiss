@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -220,6 +221,11 @@ func (b llmBackend) Apply(ctx context.Context, p *plan.Plan, mode exec.Mode, o a
 		}
 		anns[llmsvc.AnnSkipSchemaValidation] = "true"
 		fresh.SetAnnotations(anns)
+	}
+	// Merge non-Swiss layers from cur before predicting generation so the
+	// force-conflicts annotation matches the generation written by Update.
+	if cur != nil {
+		fresh.Object["spec"] = mergeReleaseSpec(cur.Object["spec"], fresh.Object["spec"])
 	}
 	// Spec decides the generation. The force-conflicts annotation is named
 	// after that generation, so it is applied after the prediction.
@@ -460,12 +466,93 @@ func fromPlanStatus(err error) int {
 	return http.StatusInternalServerError
 }
 
-// mergeReleaseAnnotations keeps every annotation swiss does not own, replaces
-// the swiss.modelsphere.dev/ set and skip-schema-validation with fresh (so a
-// stale note, or a flag turned off, is dropped), and removes force-conflicts
+// mergeReleaseSpec replaces Swiss-owned fields from freshSpec while leaving
+// unknown (non-Swiss) layers already present on curSpec untouched in their
+// relative order.
+func mergeReleaseSpec(curSpec, freshSpec any) any {
+	curMap, okCur := curSpec.(map[string]any)
+	freshMap, okFresh := freshSpec.(map[string]any)
+	if !okCur || !okFresh {
+		return freshSpec
+	}
+	curLayers, _ := curMap["layers"].([]any)
+	if len(curLayers) == 0 {
+		return freshSpec
+	}
+	freshLayers, _ := freshMap["layers"].([]any)
+	merged := mergeReleaseLayers(curLayers, freshLayers)
+	if merged == nil {
+		return freshSpec
+	}
+	out := make(map[string]any, len(freshMap))
+	for k, v := range freshMap {
+		out[k] = v
+	}
+	out["layers"] = merged
+	return out
+}
+
+// mergeReleaseLayers returns nil when curLayers contains no non-Swiss layers
+// (signaling the caller to use freshSpec as-is). Otherwise it starts from
+// freshLayers and re-inserts each non-Swiss layer from curLayers before the
+// first Swiss layer that followed it in curLayers and is still present in out
+// (or at the end when none followed it).
+func mergeReleaseLayers(curLayers, freshLayers []any) []any {
+	layerName := func(raw any) string {
+		m, _ := raw.(map[string]any)
+		name, _ := m["name"].(string)
+		return name
+	}
+	hasExternal := false
+	for _, raw := range curLayers {
+		if name := layerName(raw); name != "" && !plan.IsSwissLayer(name) {
+			hasExternal = true
+			break
+		}
+	}
+	if !hasExternal {
+		return nil
+	}
+	out := append([]any(nil), freshLayers...)
+	indexOf := func(name string) int {
+		for i, raw := range out {
+			if layerName(raw) == name {
+				return i
+			}
+		}
+		return -1
+	}
+	for i, raw := range curLayers {
+		name := layerName(raw)
+		if name == "" || plan.IsSwissLayer(name) || indexOf(name) >= 0 {
+			continue
+		}
+		insertAt := len(out)
+		for _, after := range curLayers[i+1:] {
+			afterName := layerName(after)
+			if !plan.IsSwissLayer(afterName) {
+				continue
+			}
+			if idx := indexOf(afterName); idx >= 0 {
+				insertAt = idx
+				break
+			}
+		}
+		out = slices.Insert(out, insertAt, raw)
+	}
+	return out
+}
+
+// mergeReleaseAnnotations keeps every annotation swiss does not own (including
+// opaque swiss.modelsphere.dev/ext.* plugin annotations), replaces Swiss-owned
+// swiss.modelsphere.dev/ annotations and skip-schema-validation with fresh (so
+// a stale note, or a flag turned off, is dropped), and removes force-conflicts
 // unless this apply sets it.
 func mergeReleaseAnnotations(cur, fresh map[string]string, setForce string) map[string]string {
 	owned := func(k string) bool {
+		if strings.HasPrefix(k, llmsvc.SwissExtensionAnnotationPrefix) {
+			return false
+		}
 		return strings.HasPrefix(k, llmsvc.SwissAnnotationPrefix) || k == llmsvc.AnnSkipSchemaValidation
 	}
 	out := make(map[string]string, len(cur)+len(fresh)+1)
