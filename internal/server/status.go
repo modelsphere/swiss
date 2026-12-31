@@ -59,10 +59,18 @@ type releaseStatus struct {
 	// (llmPlanStatus); Service carries the operator's own words.
 	Plan *planStatus `json:"planStatus,omitempty"`
 	// Backend is helm or llmsvc when swiss manages the release.
-	Backend        string            `json:"backend,omitempty"`
-	Annotations    map[string]string `json:"annotations,omitempty"`
-	CleanupPending bool              `json:"cleanupPending,omitempty"`
-	Service        *llmStatusView    `json:"llmservice,omitempty"`
+	Backend     string            `json:"backend,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	// CanaryState, ManagedBy, and AssignedTo are unused and always omitted.
+	//
+	// Deprecated: swiss no longer interprets Canary metadata; use
+	// annotations["swiss.modelsphere.dev/ext.*"] or the Canary plugin API.
+	// Scheduled for removal in v2.
+	CanaryState    string         `json:"canaryState,omitempty"`
+	ManagedBy      any            `json:"managedBy,omitempty"`
+	AssignedTo     any            `json:"assignedTo,omitempty"`
+	CleanupPending bool           `json:"cleanupPending,omitempty"`
+	Service        *llmStatusView `json:"llmservice,omitempty"`
 }
 
 // llmStatusView is the operator's status, in place of status.yaml.

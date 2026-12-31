@@ -710,12 +710,20 @@ type deployment struct {
 	// Backend is helm or llmsvc. External is an LLMService swiss did not
 	// write. EditedInPlace is a swiss object whose plan-hash annotation
 	// does not match the live spec. CleanupPending means both records still exist.
-	Backend        string            `json:"backend"`
-	External       bool              `json:"external,omitempty"`
-	EditedInPlace  bool              `json:"editedInPlace,omitempty"`
-	Annotations    map[string]string `json:"annotations,omitempty"`
-	CleanupPending bool              `json:"cleanupPending,omitempty"`
-	Deletion       *llmDeletionView  `json:"deletion,omitempty"`
+	Backend       string            `json:"backend"`
+	External      bool              `json:"external,omitempty"`
+	EditedInPlace bool              `json:"editedInPlace,omitempty"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
+	// CanaryState, ManagedBy, and AssignedTo are unused and always omitted.
+	//
+	// Deprecated: swiss no longer interprets Canary metadata; use
+	// annotations["swiss.modelsphere.dev/ext.*"] or the Canary plugin API.
+	// Scheduled for removal in v2.
+	CanaryState    string           `json:"canaryState,omitempty"`
+	ManagedBy      any              `json:"managedBy,omitempty"`
+	AssignedTo     any              `json:"assignedTo,omitempty"`
+	CleanupPending bool             `json:"cleanupPending,omitempty"`
+	Deletion       *llmDeletionView `json:"deletion,omitempty"`
 
 	// What the plan recorded about its catalog, for finding the configured
 	// catalog the release belongs to.

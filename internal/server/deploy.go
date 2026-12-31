@@ -33,6 +33,10 @@ type planRequest struct {
 	// layer; with none, the stored form layer is kept. Model and variant come
 	// from its plan, and only the catalog layer moves.
 	FromRelease string `json:"fromRelease,omitempty"`
+	// ReuseSource is unused and ignored.
+	//
+	// Deprecated: retained for API v1 compatibility; scheduled for removal in v2.
+	ReuseSource bool `json:"reuseSource,omitempty"`
 	// Catalog names the configured catalog to compose from. Required when the
 	// site lists several. An upgrade naming none stays on the one its release
 	// came from; naming another moves the release there, same model id.
