@@ -766,17 +766,6 @@ func explicitServiceID(p *plan.Plan) (string, bool) {
 	return s, true
 }
 
-// serviceIDOf is an explicit serviceId in the composed values, else the
-// release name.
-func serviceIDOf(p *plan.Plan) string {
-	if v, ok := values.Get(p.Values(), "serviceId"); ok {
-		if s, ok := v.(string); ok && s != "" {
-			return s
-		}
-	}
-	return p.Release.Name
-}
-
 // currentPlan is the plan a release was last deployed from, read from the
 // cluster and nowhere else.
 //

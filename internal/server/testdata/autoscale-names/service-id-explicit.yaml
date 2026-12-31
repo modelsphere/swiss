@@ -1,8 +1,0 @@
-name: service-id-explicit
-description: an explicit serviceId is kept as written
-input:
-  fn: serviceId
-  release: rel
-  serviceId: explicit-service-id-
-  fullnameOverride: other-name
-expected: explicit-service-id-
