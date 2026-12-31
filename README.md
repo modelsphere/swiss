@@ -13,10 +13,27 @@
 A deploy control plane for the sglang and vllm charts. Design and rationale:
 [`docs/architecture.md`](docs/architecture.md). Building and testing: [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
+## Scope
+
+`swiss` (`swissd`) is a single-cluster deploy control plane for inference releases.
+
+### What swiss does
+
+- **Catalog & plan composition:** Reads configured model catalogs (v1/v2), resolves model versions, variants and chart versions against the cluster's site profile and GPU inventory, and composes layered deployment plans (`defaults`, `catalog`, `site`, `derived`, `form`, `edit`, `autoscale`).
+- **Release lifecycle (`helm` and `llmsvc`):** Diffs, installs, upgrades, rolls back and uninstalls releases through Helm/helmfile or `LLMService` CRs (reconciled by `llm-operator`), with generation/revision concurrency locks, observed-identity (`uid`/`resourceVersion`) delete preconditions, plan history and an audit log.
+- **Status, observability & PD autoscaling:** Serves deployment lists, release status (pods, routes, drift, operator phases), node GPU inventory, and drives the disaggregated PD autoscale loop against an external decision server.
+- **Generic extension boundary:** Reads arbitrary layers from `LLMService.spec.layers` without blocking unknown layers; preserves existing non-Swiss layers and `swiss.modelsphere.dev/ext.*` annotations untouched when updating an `LLMService`; and passes opaque `swiss.modelsphere.dev/ext.*` annotations through on deployment and status responses for external plugins.
+
+### What swiss does not do
+
+- **No experiment, canary or traffic-splitting semantics:** Does not interpret `LLMCanary` CRs, ownership, assignment, arm roles or experiment policies. Higher-level workflows live in dedicated operators and plugins (e.g. `llm-canary-operator`, `console-canary-plugin`).
+- **No third-party layer authoring or CRD reconciliation:** Swiss's compose/write path authors only Swiss's own 7 layers (`defaults` through `autoscale`) and does not manage or reconcile external controllers' resources.
+- **No raw Kubernetes metadata proxy:** Does not dump arbitrary Kubernetes `labels`, `annotations` or `ownerReferences` on its HTTP API — only Swiss's domain fields and opaque `swiss.modelsphere.dev/ext.*` extension annotations.
+- **No multi-cluster control plane:** Each `swissd` instance manages only the cluster it runs in.
+
 ## Configure
 
-One document, read by both binaries. Found via `--config`, `$SWISS_CONFIG`,
-`./swiss.yaml`, `~/.config/swiss/swiss.yaml`.
+Found via `--config`, `$SWISS_CONFIG`, `./swiss.yaml`, `~/.config/swiss/swiss.yaml`.
 
 ```yaml
 catalog: https://modelsphere.github.io/model-catalog/   # the default when left out
@@ -28,29 +45,6 @@ server:
   addr: ":8080"
   allowDeploy: false
 ```
-
-The CLI works without one (`--catalog` / `--profile`, the catalog defaulting to
-`https://modelsphere.github.io/model-catalog/`); swissd requires one.
-
-## CLI
-
-```sh
-go build -o swiss ./cmd/swiss
-
-swiss catalog list
-swiss catalog show kimi-k2.5
-
-swiss plan --model qwen3.6-35b-a3b --release fallback-qwen-01 \
-           --service-id fallback-qwen-01 --explain
-swiss plan   --model qwen3.6-35b-a3b --release fallback-qwen-01 -o plan.json
-
-swiss render  --plan plan.json     # helm template; values.schema.json runs here
-swiss diff    --plan plan.json     # exit 2 when something would change
-swiss apply   --plan plan.json     # release must exist
-swiss install --plan plan.json     # release must not exist
-```
-
-`--explain` shows which layer set each value. `emit` is not implemented.
 
 ## Server
 
@@ -68,7 +62,7 @@ PUT  /api/profile
 POST /api/plans /api/diff /api/apply /api/install     (allowDeploy only)
 ```
 
-`applyWith` on the site profile chooses the backend for a new install: `helm` (the default when the field is omitted) or `llmsvc` when the LLMService CRD is served. A release already in the cluster stays on the backend that owns it. `llmsvc` requires the plan's `source.schema` to be v2; empty means v1 and is rejected with 400 and nothing is written. Helm accepts v1 and v2. The CLI `swiss install` and `swiss apply` stay on helm. See [docs/architecture.md](docs/architecture.md).
+`applyWith` on the site profile chooses the backend for a new install: `helm` (the default when the field is omitted) or `llmsvc` when the LLMService CRD is served. A release already in the cluster stays on the backend that owns it. `llmsvc` requires the plan's `source.schema` to be v2; empty means v1 and is rejected with 400 and nothing is written. Helm accepts v1 and v2. See [docs/architecture.md](docs/architecture.md).
 
 ## Deploy
 
