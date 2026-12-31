@@ -20,11 +20,11 @@ A deploy control plane for the sglang and vllm charts. Design and rationale:
 **What swiss does**
 - Read model catalogs and compose layered deploy plans against a cluster's site profile and GPUs.
 - Install, upgrade, diff, roll back and uninstall releases (via Helm or `LLMService`), with history and audit logs.
-- Report release status, routes and GPU inventory, and apply PD autoscale decisions.
+- Report release status, routes and GPU inventory.
 - Pass through opaque extension annotations and leave unknown layers intact so other systems can build on top of it.
 
 **What swiss does not do**
-- Higher-level orchestration or traffic workflows (canary, A/B testing, routing policies, scheduling).
+- Higher-level orchestration or traffic workflows (canary, routing policies, scheduling).
 - Reconciling workloads or third-party CRDs — that belongs to the operators in the cluster.
 - Acting as a general Kubernetes API proxy or a multi-cluster control plane.
 
