@@ -126,14 +126,13 @@ func runNoAutoscaleUpgradeHelm(t *testing.T, tc noAutoscaleCase) {
 	})
 	probe.Maps[planRef("models", tc.ServiceID)] = files
 	srv, _ := deployServerWith(t, probe, true)
-	// The chart fullname is not the deployed identity. Accepting it would mean
-	// serviceIDOf fell back to fullnameOf.
+	// The chart fullname is not the release name, so it is not a serviceId.
 	code, bad := post(t, srv, "/api/plans", map[string]any{
 		"fromRelease": tc.ServiceID,
 		"serviceId":   tc.FullnameOverride,
 		"overrides":   map[string]any{"replicaCount": tc.WantReplicaCount},
 	})
-	if code == http.StatusOK || !strings.Contains(errText(bad), "serviceId cannot change") {
+	if code == http.StatusOK || !strings.Contains(errText(bad), "must equal the release name") {
 		t.Fatalf("fullname as serviceId: status %d %v", code, bad)
 	}
 	code, up := post(t, srv, "/api/plans", map[string]any{

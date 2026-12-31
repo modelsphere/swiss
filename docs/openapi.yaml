@@ -2025,9 +2025,9 @@ components:
         model: { type: string, description: "Required unless `fromRelease`." }
         version: { type: string }
         variant: { type: string }
-        release: { type: string, description: "Defaults to `serviceId`, else the model id." }
+        release: { type: string, description: "Defaults to `serviceId`, else the model id. `serviceId` must equal this name." }
         namespace: { type: string, description: "Defaults to the site profile's namespace." }
-        serviceId: { type: string, description: "The route, scaler and SLO identity. Cannot change on an upgrade." }
+        serviceId: { type: string, description: "Must equal the release name (`release` defaults to this, else the model id). swiss does not write it into the form layer." }
         localPath: { type: string, description: "Overrides the profile's path template." }
         gpuProducts: { type: array, items: { type: string }, description: "Any one of these products. Empty uses the variant's requires.gpuProduct." }
         forceGpuProducts: { type: boolean, default: false, description: "Accept products the variant does not list, if this cluster has them." }

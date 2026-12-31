@@ -1,0 +1,11 @@
+name: install-rejects-edits-service-id
+description: edits.serviceId different from the release is refused on install
+kind: install
+request:
+  model: qwen3.6-35b-a3b
+  release: r
+  editsYAML: |
+    serviceId: other
+expect:
+  status: 400
+  errorContains: 'serviceId "other" must equal the release name "r"'

@@ -1,0 +1,13 @@
+name: install-empty-service-id
+description: an empty serviceId is not a different identity
+kind: install
+request:
+  model: qwen3.6-35b-a3b
+  release: r
+  overrides:
+    serviceId: ""
+expect:
+  status: 200
+  release: r
+  form:
+    serviceId: ""

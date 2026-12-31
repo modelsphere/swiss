@@ -1,0 +1,11 @@
+name: install-service-id-names-release
+description: serviceId with no release names the release and is not written into the form
+kind: install
+request:
+  model: qwen3.6-35b-a3b
+  serviceId: glm-53
+expect:
+  status: 200
+  release: glm-53
+  noServiceId: true
+  formAbsent: true

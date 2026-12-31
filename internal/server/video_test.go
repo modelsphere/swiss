@@ -115,7 +115,8 @@ func TestSLOUnreadableRequirementIsNotForeign(t *testing.T) {
 func TestVideoRouteIsUnknownUntilNamed(t *testing.T) {
 	routed := values.Tree{"modelRoute": values.Tree{"enabled": true}}
 	unnamed, _ := livePlan(t, planRequest{Model: "glm5.1", Release: "h3", Overrides: routed})
-	named, _ := livePlan(t, planRequest{Model: "glm5.1", Release: "h3", ServiceID: "h3-video", Overrides: routed})
+	named, _ := livePlan(t, planRequest{Model: "glm5.1", Release: "h3", Overrides: values.Tree{"modelRoute": values.Tree{"enabled": true}}})
+	named.Layers[values.LayerForm]["serviceId"] = "h3-video"
 	if got := routeOf(unnamed); got != "h3" {
 		t.Fatalf("an LLM release falls back to its name, got %q", got)
 	}

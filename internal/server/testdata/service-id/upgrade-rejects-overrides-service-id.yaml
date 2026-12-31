@@ -1,0 +1,12 @@
+name: upgrade-rejects-overrides-service-id
+description: overrides.serviceId different from the release is refused on upgrade
+kind: upgrade
+storedForm:
+  replicaCount: 1
+request:
+  overrides:
+    serviceId: other
+    replicaCount: 2
+expect:
+  status: 400
+  errorContains: 'serviceId "other" must equal the release name "r"'
