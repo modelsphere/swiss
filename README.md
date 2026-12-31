@@ -15,21 +15,18 @@ A deploy control plane for the sglang and vllm charts. Design and rationale:
 
 ## Scope
 
-`swiss` (`swissd`) is a single-cluster deploy control plane for inference releases.
+`swiss` is a single-cluster deploy control plane for LLM inference releases.
 
-### What swiss does
+**What swiss does**
+- Read model catalogs and compose layered deploy plans against a cluster's site profile and GPUs.
+- Install, upgrade, diff, roll back and uninstall releases (via Helm or `LLMService`), with history and audit logs.
+- Report release status, routes and GPU inventory, and apply PD autoscale decisions.
+- Pass through opaque extension annotations and leave unknown layers intact so other systems can build on top of it.
 
-- **Catalog & plan composition:** Reads configured model catalogs (v1/v2), resolves model versions, variants and chart versions against the cluster's site profile and GPU inventory, and composes layered deployment plans (`defaults`, `catalog`, `site`, `derived`, `form`, `edit`, `autoscale`).
-- **Release lifecycle (`helm` and `llmsvc`):** Diffs, installs, upgrades, rolls back and uninstalls releases through Helm/helmfile or `LLMService` CRs (reconciled by `llm-operator`), with generation/revision concurrency locks, observed-identity (`uid`/`resourceVersion`) delete preconditions, plan history and an audit log.
-- **Status, observability & PD autoscaling:** Serves deployment lists, release status (pods, routes, drift, operator phases), node GPU inventory, and drives the disaggregated PD autoscale loop against an external decision server.
-- **Generic extension boundary:** Reads arbitrary layers from `LLMService.spec.layers` without blocking unknown layers; preserves existing non-Swiss layers and `swiss.modelsphere.dev/ext.*` annotations untouched when updating an `LLMService`; and passes opaque `swiss.modelsphere.dev/ext.*` annotations through on deployment and status responses for external plugins.
-
-### What swiss does not do
-
-- **No experiment, canary or traffic-splitting semantics:** Does not interpret `LLMCanary` CRs, ownership, assignment, arm roles or experiment policies. Higher-level workflows live in dedicated operators and plugins (e.g. `llm-canary-operator`, `console-canary-plugin`).
-- **No third-party layer authoring or CRD reconciliation:** Swiss's compose/write path authors only Swiss's own 7 layers (`defaults` through `autoscale`) and does not manage or reconcile external controllers' resources.
-- **No raw Kubernetes metadata proxy:** Does not dump arbitrary Kubernetes `labels`, `annotations` or `ownerReferences` on its HTTP API — only Swiss's domain fields and opaque `swiss.modelsphere.dev/ext.*` extension annotations.
-- **No multi-cluster control plane:** Each `swissd` instance manages only the cluster it runs in.
+**What swiss does not do**
+- Higher-level orchestration or traffic workflows (canary, A/B testing, routing policies, scheduling).
+- Reconciling workloads or third-party CRDs — that belongs to the operators in the cluster.
+- Acting as a general Kubernetes API proxy or a multi-cluster control plane.
 
 ## Configure
 
