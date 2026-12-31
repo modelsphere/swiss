@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/modelsphere/swiss/internal/plan"
@@ -117,16 +118,27 @@ func schemaFromAnnotation(s string) string {
 }
 
 // IsExternal reports an LLMService swiss did not write: none of its annotations
-// are under swiss.modelsphere.dev/ (excluding opaque extension annotations under
-// swiss.modelsphere.dev/ext.*). Operator annotations do not count either.
+// are under swiss.modelsphere.dev/. Operator annotations do not count.
 func IsExternal(u *unstructured.Unstructured) bool {
 	if u == nil {
 		return true
 	}
 	for k := range u.GetAnnotations() {
-		if strings.HasPrefix(k, SwissAnnotationPrefix) && !strings.HasPrefix(k, SwissExtensionAnnotationPrefix) {
+		if strings.HasPrefix(k, SwissAnnotationPrefix) {
 			return false
 		}
+	}
+	return true
+}
+
+func isCanonicalLayerOrder(order []string) bool {
+	prev := -1
+	for _, name := range order {
+		idx := slices.Index(plan.Layers, name)
+		if idx <= prev {
+			return false
+		}
+		prev = idx
 	}
 	return true
 }
@@ -179,11 +191,12 @@ func ToPlan(u *unstructured.Unstructured) (*plan.Plan, error) {
 			Version: obj.Spec.Chart.Version,
 			Repo:    obj.Spec.Chart.Repo,
 		},
-		Profile:    ann[AnnProfile],
-		Layers:     layers,
-		LayerOrder: order,
+		Profile: ann[AnnProfile],
+		Layers:  layers,
 	}
-	p.NormalizeLayerOrder()
+	if !isCanonicalLayerOrder(order) {
+		p.LayerOrder = order
+	}
 	if m := obj.Spec.Model; m != nil {
 		p.Source.Model = m.Name
 		p.Source.Version = m.Version

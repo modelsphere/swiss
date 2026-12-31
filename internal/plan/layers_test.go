@@ -166,7 +166,6 @@ func TestUnknownLayersPreserveOrderAndFilesRoundTrip(t *testing.T) {
 		values.LayerCatalog, "external-base", values.LayerSite,
 		values.LayerForm, "policy-override",
 	}
-	p.NormalizeLayerOrder()
 	if err := p.ComputeHash(); err != nil {
 		t.Fatal(err)
 	}
@@ -239,9 +238,10 @@ func TestFromFilesIgnoresSidecarYAMLFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("Files persists layerOrder without prior NormalizeLayerOrder", func(t *testing.T) {
+	t.Run("explicit layerOrder ignores sidecars", func(t *testing.T) {
 		p := layered()
 		p.Layers["third-party"] = values.Tree{"extra": "kept"}
+		p.LayerOrder = append(append([]string(nil), Layers...), "third-party")
 		if err := p.ComputeHash(); err != nil {
 			t.Fatal(err)
 		}

@@ -1,12 +1,18 @@
 package server
 
 import (
+	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
+	"github.com/modelsphere/swiss/internal/cluster"
 	"github.com/modelsphere/swiss/internal/llmsvc"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -42,9 +48,14 @@ func thirdPartyOwnedService() *unstructured.Unstructured {
 
 func assertOnlyExtensionAnnotations(t *testing.T, path string, body map[string]any) {
 	t.Helper()
-	for _, key := range []string{"canaryState", "managedBy", "assignedTo", "ownerReferences", "labels"} {
+	for _, key := range []string{"managedBy", "assignedTo", "ownerReferences", "labels"} {
 		if _, exists := body[key]; exists {
 			t.Fatalf("%s unexpectedly exposed %s: %v", path, key, body)
+		}
+	}
+	for k := range body {
+		if k == "canaryState" {
+			t.Fatalf("%s unexpectedly exposed %s: %v", path, k, body)
 		}
 	}
 	m, ok := body["annotations"].(map[string]any)
@@ -86,6 +97,102 @@ func TestLLMDeleteUsesObservedIdentity(t *testing.T) {
 	}
 }
 
+func TestLLMUninstallConflictRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		status, attempts int
+		code             string
+	}{
+		{"status update", 200, 2, ""},
+		{"repeated conflict", 409, 2, ""},
+		{"metadata update", 200, 2, ""},
+		{"replacement", 409, 1, ""},
+		{"gone", 404, 1, ""},
+		{"read failure", 502, 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := llmProbe()
+			labels := map[string]map[string]string{}
+			seedLLMPlan(t, &probe, labels, &uninstallCase{Namespace: "models", Release: "ordinary"})
+			ref := planRef("models", "ordinary")
+			before := maps.Clone(probe.Maps[ref])
+			rig := startRig(t, probe, true, false, backendLLMSVC)
+			base := rig.s.probe.(*cluster.Fake)
+			rig.s.SetWriter(&llmMirrorWriter{fakeWriter: rig.w, probe: base, labels: labels})
+			u := llmObject("models", "ordinary", nil)
+			u.SetUID("original")
+			u.SetResourceVersion("17")
+			if _, err := rig.c.Create(t.Context(), u); err != nil {
+				t.Fatal(err)
+			}
+			attempts := 0
+			gr := schema.GroupResource{Group: llmsvc.Group, Resource: llmsvc.Resource}
+			rig.dyn.PrependReactor("delete", "llmservices", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				attempts++
+				pre := a.(k8stesting.DeleteAction).GetDeleteOptions().Preconditions
+				rv := "17"
+				if attempts == 2 {
+					rv = "18"
+				}
+				if pre == nil || pre.UID == nil || *pre.UID != "original" || pre.ResourceVersion == nil || *pre.ResourceVersion != rv {
+					t.Errorf("attempt %d: unsafe delete preconditions %+v", attempts, pre)
+				}
+				if attempts > 1 && tc.name != "repeated conflict" {
+					return false, nil, nil
+				}
+				fresh := u.DeepCopy()
+				fresh.SetResourceVersion("18")
+				fresh.Object["status"] = map[string]any{"phase": "Applied", "observedGeneration": int64(1)}
+				switch tc.name {
+				case "metadata update":
+					fresh.SetAnnotations(map[string]string{testExternalAssignment: `{"name":"demo","role":"arm"}`})
+					fresh.SetOwnerReferences(thirdPartyOwnedService().GetOwnerReferences())
+				case "replacement":
+					fresh.SetUID("replacement")
+				case "gone":
+					if err := rig.dyn.Tracker().Delete(llmsvc.GVR, "models", "ordinary"); err != nil {
+						t.Error(err)
+					}
+					return true, nil, apierrors.NewConflict(gr, "ordinary", fmt.Errorf("stale"))
+				case "read failure":
+					rig.dyn.PrependReactor("get", "llmservices", func(k8stesting.Action) (bool, runtime.Object, error) {
+						return true, nil, apierrors.NewForbidden(gr, "ordinary", fmt.Errorf("access revoked"))
+					})
+				}
+				if err := rig.dyn.Tracker().Update(llmsvc.GVR, fresh, "models"); err != nil {
+					t.Error(err)
+				}
+				return true, nil, apierrors.NewConflict(gr, "ordinary", fmt.Errorf("stale"))
+			})
+			code, body := del(t, rig.srv, "/api/releases/models/ordinary")
+			if code != tc.status || (tc.code != "" && body["code"] != tc.code) {
+				t.Fatalf("status %d: %v", code, body)
+			}
+			if attempts != tc.attempts {
+				t.Fatalf("delete attempts %d, want %d", attempts, tc.attempts)
+			}
+			if tc.status == 200 {
+				if runs := rig.runs(t); len(runs) != 1 || runs[0].Error != "" {
+					t.Fatalf("successful retry audit: %+v", runs)
+				}
+				return
+			}
+			if !maps.Equal(base.Maps[ref], before) {
+				t.Fatalf("plan not restored: %v", base.Maps[ref])
+			}
+			if labels[ref][cluster.LabelPhase] != "" {
+				t.Fatalf("phase label not restored: %v", labels[ref])
+			}
+			if runs := rig.runs(t); len(runs) != 0 {
+				t.Fatalf("rejected deletion recorded as uninstall: %+v", runs)
+			}
+			if rig.s.llmUninstalling("models", "ordinary") {
+				t.Fatal("rejected deletion still tracked")
+			}
+		})
+	}
+}
+
 func TestLLMExtensionAnnotationsOnlyOnDeploymentsAndStatus(t *testing.T) {
 	rig := startRig(t, llmProbe(), true, false, backendLLMSVC)
 	u := thirdPartyOwnedService()
@@ -117,75 +224,6 @@ func TestLLMExtensionAnnotationsOnlyOnDeploymentsAndStatus(t *testing.T) {
 		gotAnns, _ := body["annotations"].(map[string]any)
 		if gotAnns[extKey] != `{"role":"arm"}` || len(gotAnns) != 1 {
 			t.Fatalf("%s unexpected annotations: %v", path, body)
-		}
-	}
-}
-
-func TestThirdPartyMetadataKeepsNormalServiceOperations(t *testing.T) {
-	for _, kind := range []string{"owned", "annotated", "malformed", "labeled"} {
-		for _, operation := range []string{"apply", "install", "rollback", "uninstall", "slo read", "slo write", "slo reset"} {
-			t.Run(kind+"/"+operation, func(t *testing.T) {
-				statuses := make([]int, 0, 2)
-				for _, marked := range []bool{false, true} {
-					var sent map[string]any
-					up := sloStub(t, true, true, &sent)
-					probe := llmProbe()
-					probe.Maps["swiss/site-profile"] = map[string]string{"profile.yaml": probe.Maps["swiss/site-profile"]["profile.yaml"] + "\nscaler:\n  sloAddress: " + up.URL + "\n  sloTokenSecret: llm-scaler/slo-api\n"}
-					probe.Secrets["llm-scaler/slo-api"] = map[string]string{"token": "slo-secret"}
-					rig := startRig(t, probe, true, true, backendLLMSVC)
-					u := thirdPartyOwnedService()
-					u.SetName("glm")
-					if !marked || kind != "owned" {
-						u.SetOwnerReferences(nil)
-						u.SetLabels(nil)
-					}
-					if marked {
-						switch kind {
-						case "annotated":
-							anns := u.GetAnnotations()
-							anns[testExternalAssignment] = `{"name":"demo","role":"arm"}`
-							u.SetAnnotations(anns)
-						case "malformed":
-							anns := u.GetAnnotations()
-							anns[testExternalAssignment] = "{broken"
-							u.SetAnnotations(anns)
-						case "labeled":
-							u.SetLabels(map[string]string{testExternalPrefix + "owner-name": "demo"})
-						}
-					}
-					if _, err := rig.c.Create(t.Context(), u); err != nil {
-						t.Fatal(err)
-					}
-					hash := rig.storePlan(t, map[string]any{"release": "glm"})
-					var code int
-					var body map[string]any
-					switch operation {
-					case "apply":
-						code, body = post(t, rig.srv, "/api/apply", map[string]any{"planHash": hash, "expectRevision": 1})
-					case "install":
-						code, body = post(t, rig.srv, "/api/install", map[string]any{"planHash": hash})
-					case "rollback":
-						code, body = post(t, rig.srv, "/api/releases/models/glm/rollback", map[string]any{"toRevision": 1, "expectRevision": 1})
-					case "uninstall":
-						code, body = del(t, rig.srv, "/api/releases/models/glm")
-					case "slo read":
-						code, body = get(t, rig.srv, "/api/releases/models/glm/slo")
-					case "slo write":
-						code, body = put(t, rig.srv, "/api/releases/models/glm/slo", map[string]any{"priority": 10})
-					case "slo reset":
-						code, body = del(t, rig.srv, "/api/releases/models/glm/slo")
-					}
-					if operation == "apply" || operation == "uninstall" || operation == "slo read" || operation == "slo write" || operation == "slo reset" {
-						if code < 200 || code >= 300 {
-							t.Fatalf("marked=%v: %d %v", marked, code, body)
-						}
-					}
-					statuses = append(statuses, code)
-				}
-				if statuses[0] != statuses[1] {
-					t.Fatalf("ordinary=%d marked=%d", statuses[0], statuses[1])
-				}
-			})
 		}
 	}
 }

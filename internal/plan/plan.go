@@ -268,59 +268,14 @@ func IsSwissLayer(name string) bool {
 	return slices.Contains(Layers, name)
 }
 
-// OrderedLayers returns the layer names present on p in effective merge order:
-// explicit LayerOrder entries first, then remaining Swiss layers in canonical
-// order, then any remaining third-party layers sorted by name.
+// OrderedLayers returns the layer merge order: explicit LayerOrder when set
+// (e.g. from an LLMService's spec.layers list), otherwise Swiss's canonical
+// Layers list.
 func (p *Plan) OrderedLayers() []string {
-	if p == nil || len(p.Layers) == 0 {
-		return nil
+	if p != nil && len(p.LayerOrder) > 0 {
+		return p.LayerOrder
 	}
-	out := make([]string, 0, len(p.Layers))
-	seen := make(map[string]bool, len(p.Layers))
-	add := func(name string) {
-		if name == "" || seen[name] {
-			return
-		}
-		if _, ok := p.Layers[name]; ok {
-			out = append(out, name)
-			seen[name] = true
-		}
-	}
-	for _, name := range p.LayerOrder {
-		add(name)
-	}
-	for _, name := range Layers {
-		add(name)
-	}
-	var extra []string
-	for name := range p.Layers {
-		if !seen[name] {
-			extra = append(extra, name)
-		}
-	}
-	sort.Strings(extra)
-	out = append(out, extra...)
-	return out
-}
-
-// NormalizeLayerOrder clears LayerOrder when the plan contains only Swiss
-// layers in canonical Layers order, and otherwise records the effective order.
-func (p *Plan) NormalizeLayerOrder() {
-	if p == nil {
-		return
-	}
-	ordered := p.OrderedLayers()
-	var canonical []string
-	for _, name := range Layers {
-		if _, ok := p.Layers[name]; ok {
-			canonical = append(canonical, name)
-		}
-	}
-	if slices.Equal(ordered, canonical) {
-		p.LayerOrder = nil
-		return
-	}
-	p.LayerOrder = ordered
+	return Layers
 }
 
 // LayerValues splits the composed values by the layer that set each path, so a
@@ -332,7 +287,9 @@ func (p *Plan) LayerValues() map[string]values.Tree { return p.Layers }
 func (p *Plan) ValuesFiles() []string {
 	var out []string
 	for _, layer := range p.OrderedLayers() {
-		out = append(out, layer+".yaml")
+		if _, ok := p.Layers[layer]; ok {
+			out = append(out, layer+".yaml")
+		}
 	}
 	return out
 }
@@ -366,11 +323,7 @@ func (p *Plan) Files(chartRoot string) (map[string]string, error) {
 	}
 
 	// The metadata carries no values: those are the files beside it.
-	// NormalizeLayerOrder before clearing Layers so non-Swiss layers are
-	// recorded in plan.yaml and recovered by FromFiles without scanning
-	// unrelated sidecar files such as status.yaml.
 	meta := *p
-	meta.NormalizeLayerOrder()
 	meta.Layers, meta.Helmfile = nil, ""
 	doc, err := meta.YAML()
 	if err != nil {
@@ -392,21 +345,7 @@ func FromFiles(files map[string]string) (*Plan, error) {
 	}
 	p.Helmfile = files[HelmfileFile]
 	p.Layers = map[string]values.Tree{}
-	candidates := make([]string, 0, len(p.LayerOrder)+len(Layers))
-	seen := make(map[string]bool, len(p.LayerOrder)+len(Layers))
-	for _, layer := range p.LayerOrder {
-		if layer != "" && !seen[layer] {
-			seen[layer] = true
-			candidates = append(candidates, layer)
-		}
-	}
-	for _, layer := range Layers {
-		if !seen[layer] {
-			seen[layer] = true
-			candidates = append(candidates, layer)
-		}
-	}
-	for _, layer := range candidates {
+	for _, layer := range p.OrderedLayers() {
 		doc, ok := files[layer+".yaml"]
 		if !ok {
 			continue
@@ -419,7 +358,6 @@ func FromFiles(files map[string]string) (*Plan, error) {
 			p.Layers[layer] = tree
 		}
 	}
-	p.NormalizeLayerOrder()
 	return p, nil
 }
 
