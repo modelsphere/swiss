@@ -440,7 +440,8 @@ func probePath(p *plan.Plan) string {
 
 type chatRequest struct {
 	// API selects the shape of the request: "chat" (/v1/chat/completions),
-	// "completions" (/v1/completions) or "messages" (/v1/messages).
+	// "completions" (/v1/completions), "messages" (/v1/messages) or
+	// "responses" (/v1/responses).
 	API    string `json:"api,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
 	// Model overrides the served name taken from the plan, for the case where
@@ -448,6 +449,13 @@ type chatRequest struct {
 	Model     string `json:"model,omitempty"`
 	MaxTokens int    `json:"maxTokens,omitempty"`
 	entrypointAuth
+}
+
+// chatUsage is the token accounting an engine reports, under one shape. It is
+// omitted when the engine sent neither count.
+type chatUsage struct {
+	InputTokens  int `json:"inputTokens,omitempty"`
+	OutputTokens int `json:"outputTokens,omitempty"`
 }
 
 type chatResult struct {
@@ -460,12 +468,13 @@ type chatResult struct {
 	Reply     string `json:"reply,omitempty"`
 	// Reasoning is the thinking channel, which is where a reasoning model puts
 	// everything it produced when the token budget ran out before the answer.
-	Reasoning    string   `json:"reasoning,omitempty"`
-	FinishReason string   `json:"finishReason,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	Body         string   `json:"body,omitempty"`
-	SentHeaders  []string `json:"sentHeaders,omitempty"`
-	Curl         string   `json:"curl,omitempty"`
+	Reasoning    string     `json:"reasoning,omitempty"`
+	FinishReason string     `json:"finishReason,omitempty"`
+	Usage        *chatUsage `json:"usage,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	Body         string     `json:"body,omitempty"`
+	SentHeaders  []string   `json:"sentHeaders,omitempty"`
+	Curl         string     `json:"curl,omitempty"`
 }
 
 // handleChat sends a real inference request through the entrypoint.
@@ -535,15 +544,25 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-	out := parseReply(req.API, raw)
-	res.Reply, res.Reasoning, res.FinishReason = out.text, out.reasoning, out.finish
-	// A 200 carrying nothing generated is a failure worth reporting as one. Text
-	// that never left the thinking channel still came from a model that ran.
-	res.OK = code == http.StatusOK && (res.Reply != "" || res.Reasoning != "")
-	if !res.OK {
-		res.Body = snippet(raw)
-	}
+	applyChat(&res, req.API, code, raw)
 	writeJSON(w, http.StatusOK, res)
+}
+
+// applyChat fills the parsed fields of one upstream response. A 200 carrying
+// nothing generated is a failure; text that never left the thinking channel
+// still came from a model that ran. Responses can report status "failed" on
+// HTTP 200, and then the engine's message is the reason.
+func applyChat(res *chatResult, api string, code int, raw []byte) {
+	out := parseReply(api, raw)
+	res.Reply, res.Reasoning, res.FinishReason, res.Usage = out.text, out.reasoning, out.finish, out.usage
+	res.OK = code == http.StatusOK && !out.failed && (res.Reply != "" || res.Reasoning != "")
+	if !res.OK {
+		if out.errMsg != "" {
+			res.Error = out.errMsg
+		} else {
+			res.Body = snippet(raw)
+		}
+	}
 }
 
 // call is the request a check makes: where it goes, what it carries, and which
@@ -704,8 +723,12 @@ func chatBody(api, model, prompt string, maxTokens int) (string, any, error) {
 		return "/v1/messages", map[string]any{
 			"model": model, "messages": messages, "max_tokens": maxTokens,
 		}, nil
+	case "responses":
+		return "/v1/responses", map[string]any{
+			"model": model, "input": prompt, "max_output_tokens": maxTokens, "stream": false,
+		}, nil
 	}
-	return "", nil, fmt.Errorf("unknown api %q: want chat, completions or messages", api)
+	return "", nil, fmt.Errorf("unknown api %q: want chat, completions, messages or responses", api)
 }
 
 // reply is what a check can report: the answer, the thinking channel it may
@@ -714,6 +737,11 @@ type reply struct {
 	text      string
 	reasoning string
 	finish    string
+	usage     *chatUsage
+	// failed is a responses body whose status is "failed", which is not a
+	// successful check even when the HTTP status is 200.
+	failed bool
+	errMsg string
 }
 
 // parseReply pulls the generated text out of whichever response shape came
@@ -724,6 +752,9 @@ type reply struct {
 // Decoded leniently: the point is to show the operator what the model said, and
 // a field an engine spells differently should not read as a failed check.
 func parseReply(api string, raw []byte) reply {
+	if api == "responses" {
+		return parseResponses(raw)
+	}
 	var doc struct {
 		Choices []struct {
 			Text         string `json:"text"`
@@ -737,13 +768,23 @@ func parseReply(api string, raw []byte) reply {
 		} `json:"choices"`
 		Content    json.RawMessage `json:"content"`
 		StopReason string          `json:"stop_reason"`
+		Usage      struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+			InputTokens      int `json:"input_tokens"`
+			OutputTokens     int `json:"output_tokens"`
+		} `json:"usage"`
 	}
 	_ = json.Unmarshal(raw, &doc)
 
 	if api == "messages" {
 		text, thinking := contentText(doc.Content)
-		return reply{text: text, reasoning: thinking, finish: doc.StopReason}
+		return reply{
+			text: text, reasoning: thinking, finish: doc.StopReason,
+			usage: chatUsageOf(doc.Usage.InputTokens, doc.Usage.OutputTokens),
+		}
 	}
+	u := chatUsageOf(doc.Usage.PromptTokens, doc.Usage.CompletionTokens)
 	for _, c := range doc.Choices {
 		text, thinking := contentText(c.Message.Content)
 		if text == "" {
@@ -757,10 +798,82 @@ func parseReply(api string, raw []byte) reply {
 		}
 		r := reply{text: text, reasoning: thinking, finish: c.FinishReason}
 		if r != (reply{}) {
+			r.usage = u
 			return r
 		}
 	}
-	return reply{}
+	return reply{usage: u}
+}
+
+// parseResponses reads an OpenAI Responses body. incomplete_details.reason is
+// why a generation stopped short; status "failed" is an error even on HTTP 200.
+func parseResponses(raw []byte) reply {
+	var doc struct {
+		Status            string `json:"status"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Output []struct {
+			Type    string `json:"type"`
+			Summary []struct {
+				Text string `json:"text"`
+			} `json:"summary"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"output"`
+		Usage struct {
+			InputTokens  int `json:"input_tokens"`
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	_ = json.Unmarshal(raw, &doc)
+	var body, thought []string
+	for _, item := range doc.Output {
+		switch item.Type {
+		case "message":
+			for _, c := range item.Content {
+				if c.Type == "output_text" {
+					body = append(body, c.Text)
+				}
+			}
+		case "reasoning":
+			for _, s := range item.Summary {
+				thought = append(thought, s.Text)
+			}
+			for _, c := range item.Content {
+				thought = append(thought, c.Text)
+			}
+		}
+	}
+	finish := doc.Status
+	if doc.IncompleteDetails != nil && doc.IncompleteDetails.Reason != "" {
+		finish = doc.IncompleteDetails.Reason
+	}
+	r := reply{
+		text:      strings.TrimSpace(strings.Join(body, "")),
+		reasoning: strings.TrimSpace(strings.Join(thought, "")),
+		finish:    finish,
+		usage:     chatUsageOf(doc.Usage.InputTokens, doc.Usage.OutputTokens),
+	}
+	if doc.Status == "failed" {
+		r.failed = true
+		if doc.Error != nil {
+			r.errMsg = strings.TrimSpace(doc.Error.Message)
+		}
+	}
+	return r
+}
+
+func chatUsageOf(in, out int) *chatUsage {
+	if in == 0 && out == 0 {
+		return nil
+	}
+	return &chatUsage{InputTokens: in, OutputTokens: out}
 }
 
 // contentText reads a content field that is a string in one engine and a list
