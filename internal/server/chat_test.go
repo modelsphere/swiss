@@ -18,10 +18,12 @@ func TestChatBodyPerAPI(t *testing.T) {
 		api     string
 		path    string
 		wantKey string
+		budget  string
 	}{
-		{"chat", "/v1/chat/completions", "messages"},
-		{"completions", "/v1/completions", "prompt"},
-		{"messages", "/v1/messages", "messages"},
+		{"chat", "/v1/chat/completions", "messages", "max_tokens"},
+		{"completions", "/v1/completions", "prompt", "max_tokens"},
+		{"messages", "/v1/messages", "messages", "max_tokens"},
+		{"responses", "/v1/responses", "input", "max_output_tokens"},
 	} {
 		path, body, err := chatBody(tc.api, "kimi", "ping", 8)
 		if err != nil {
@@ -34,13 +36,75 @@ func TestChatBodyPerAPI(t *testing.T) {
 		if _, ok := m[tc.wantKey]; !ok {
 			t.Errorf("%s: body has no %q: %v", tc.api, tc.wantKey, m)
 		}
-		if m["model"] != "kimi" || m["max_tokens"] != 8 {
+		if m["model"] != "kimi" || m[tc.budget] != 8 {
 			t.Errorf("%s: model and budget must be sent: %v", tc.api, m)
+		}
+		if tc.api == "responses" && (len(m) != 4 || m["input"] != "ping" || m["stream"] != false) {
+			t.Errorf("%s: body %v", tc.api, m)
 		}
 	}
 
-	if _, _, err := chatBody("grpc", "kimi", "ping", 8); err == nil {
-		t.Error("an unknown api should be refused rather than guessed at")
+	_, _, err := chatBody("grpc", "kimi", "ping", 8)
+	if err == nil || err.Error() != `unknown api "grpc": want chat, completions, messages or responses` {
+		t.Errorf("an unknown api should be refused rather than guessed at: %v", err)
+	}
+}
+
+// Responses answers in output_text and reports tokens as input/output. The
+// check is a success when that text came back.
+func TestResponsesHappyPath(t *testing.T) {
+	raw := []byte(`{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":" o"},{"type":"output_text","text":"k "}]}],"usage":{"input_tokens":3,"output_tokens":1}}`)
+	var res chatResult
+	applyChat(&res, "responses", http.StatusOK, raw)
+	if !res.OK || res.Reply != "ok" || res.FinishReason != "completed" || res.Reasoning != "" || res.Error != "" {
+		t.Fatalf("%+v", res)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 3 || res.Usage.OutputTokens != 1 {
+		t.Fatalf("usage %+v", res.Usage)
+	}
+}
+
+// A reasoning response can spend the whole budget before the answer. The stop
+// reason is incomplete_details, not the top-level status.
+func TestResponsesReasoningAndIncomplete(t *testing.T) {
+	raw := `{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"hmm "}],"content":[{"type":"reasoning_text","text":"because"}]},{"type":"message","content":[{"type":"refusal","text":"no"},{"type":"output_text","text":"ok"}]}]}`
+	got := parseReply("responses", []byte(raw))
+	if got.text != "ok" || got.reasoning != "hmm because" || got.finish != "max_output_tokens" {
+		t.Fatalf("text %q reasoning %q finish %q", got.text, got.reasoning, got.finish)
+	}
+}
+
+// Responses reports status "failed" with HTTP 200. That is a failed check, and
+// the engine's message is the reason; the raw body only when it left none.
+func TestResponsesFailedIsNotOK(t *testing.T) {
+	raw := []byte(`{"status":"failed","error":{"message":"engine exploded"},"output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]}]}`)
+	var res chatResult
+	applyChat(&res, "responses", http.StatusOK, raw)
+	if res.OK || res.Error != "engine exploded" || res.Body != "" || res.Reply != "partial" || res.FinishReason != "failed" {
+		t.Fatalf("%+v", res)
+	}
+
+	raw = []byte(`{"status":"failed"}`)
+	res = chatResult{}
+	applyChat(&res, "responses", http.StatusOK, raw)
+	if res.OK || res.Error != "" || res.Body != `{"status":"failed"}` {
+		t.Fatalf("no message: %+v", res)
+	}
+}
+
+// Each API spells token counts differently. Nothing reported is omitted, not
+// sent as zeros.
+func TestParseReplyReadsUsage(t *testing.T) {
+	chat := parseReply("chat", []byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":4,"completion_tokens":2,"input_tokens":9,"output_tokens":8}}`))
+	if chat.usage == nil || chat.usage.InputTokens != 4 || chat.usage.OutputTokens != 2 {
+		t.Fatalf("chat usage %+v", chat.usage)
+	}
+	msg := parseReply("messages", []byte(`{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":5,"output_tokens":6,"prompt_tokens":9,"completion_tokens":8}}`))
+	if msg.usage == nil || msg.usage.InputTokens != 5 || msg.usage.OutputTokens != 6 {
+		t.Fatalf("messages usage %+v", msg.usage)
+	}
+	if parseReply("chat", []byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":0,"completion_tokens":0}}`)).usage != nil {
+		t.Error("zero usage must be omitted")
 	}
 }
 

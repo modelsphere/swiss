@@ -2404,9 +2404,9 @@ components:
           properties:
             api:
               type: string
-              enum: [chat, completions, messages]
+              enum: [chat, completions, messages, responses]
               default: chat
-              description: "`/v1/chat/completions`, `/v1/completions` or `/v1/messages`."
+              description: "`/v1/chat/completions`, `/v1/completions`, `/v1/messages` or `/v1/responses`."
             prompt: { type: string, default: "Reply with the single word: ok" }
             model: { type: string, description: "Defaults to the plan's served name." }
             maxTokens: { type: integer, default: 32 }
@@ -2424,6 +2424,12 @@ components:
         reply: { type: string }
         reasoning: { type: string, description: "The thinking channel of a reasoning model." }
         finishReason: { type: string }
+        usage:
+          type: object
+          description: "Token counts. Omitted when the engine reported none."
+          properties:
+            inputTokens: { type: integer }
+            outputTokens: { type: integer }
         error: { type: string }
         body: { type: string }
         sentHeaders: { type: array, items: { type: string } }
