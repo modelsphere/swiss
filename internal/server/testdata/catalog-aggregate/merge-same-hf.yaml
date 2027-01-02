@@ -1,0 +1,136 @@
+name: merge-same-hf
+description: same source.hf merges, each variant tagged, model fields stay with the first catalog
+query: /api/catalog?aggregate=true
+catalogs:
+  - name: upstream
+    schema: v2
+    site: https://up.example
+    models:
+      - name: qwen3
+        displayName: Qwen 3
+        description: first description
+        family: qwen
+        tags: [chat, tools]
+        deprecated: superseded
+        hf: org/qwen3
+        revision: rev-1
+        sizeGiB: 16
+        defaultVariant: tp1
+        variants:
+          - id: tp1
+            version: "1.0.0"
+            digest: sha256:aaa
+            engine: vllm
+            chart: vllm
+            chartVersion: "0.9.1"
+            gpus: 2
+            servedName: Qwen3
+          - id: tp2
+            version: "1.1.0"
+            digest: sha256:bbb
+            engine: sglang
+            description: fast
+            gpus: 4
+        tuning:
+          - baseline: tp1@1.0.0
+            optimized: tp2@1.1.0
+            uplift: 10
+  - name: mirror
+    schema: v2
+    site: https://mirror.example
+    models:
+      - name: qwen3-fork
+        displayName: Mirror
+        description: second description
+        family: other
+        tags: [mirror]
+        deprecated: true
+        hf: org/qwen3
+        revision: rev-2
+        sizeGiB: 32
+        defaultVariant: tp8
+        variants:
+          - id: tp1
+            version: "2.0.0"
+            digest: sha256:ccc
+            engine: vllm
+            gpus: 8
+          - id: tp8
+            version: "2.0.0"
+            digest: sha256:ddd
+            engine: vllm
+            gpus: 8
+            replaces: tp1
+        tuning:
+          - baseline: tp1@1.0.0
+            optimized: tp2@1.1.0
+            uplift: 10
+          - baseline: tp8@2.0.0
+            optimized: tp1@2.0.0
+            uplift: 3
+expected:
+  status: 200
+  shape: aggregate
+  catalogs:
+    - name: upstream
+      schema: v2
+      site: https://up.example
+    - name: mirror
+      schema: v2
+      site: https://mirror.example
+  models:
+    - name: qwen3
+      displayName: Qwen 3
+      description: first description
+      family: qwen
+      tags: [chat, tools]
+      deprecated: superseded
+      hf: org/qwen3
+      revision: rev-1
+      sizeGiB: 16
+      defaultVariant: tp1
+      variants:
+        - id: tp1
+          version: "1.0.0"
+          digest: sha256:aaa
+          engine: vllm
+          catalog: upstream
+          servedName: Qwen3
+          chart: vllm
+          gpus: 2
+        - id: tp2
+          version: "1.1.0"
+          digest: sha256:bbb
+          engine: sglang
+          description: fast
+          catalog: upstream
+          gpus: 4
+        - id: tp1
+          version: "2.0.0"
+          digest: sha256:ccc
+          engine: vllm
+          catalog: mirror
+          gpus: 8
+        - id: tp8
+          version: "2.0.0"
+          digest: sha256:ddd
+          engine: vllm
+          catalog: mirror
+          gpus: 8
+          replaces: tp1
+      tuning:
+        - baselineId: tp1
+          baselineVersion: "1.0.0"
+          optimizedId: tp2
+          optimizedVersion: "1.1.0"
+          uplift: 10
+        - baselineId: tp1
+          baselineVersion: "1.0.0"
+          optimizedId: tp2
+          optimizedVersion: "1.1.0"
+          uplift: 10
+        - baselineId: tp8
+          baselineVersion: "2.0.0"
+          optimizedId: tp1
+          optimizedVersion: "2.0.0"
+          uplift: 3

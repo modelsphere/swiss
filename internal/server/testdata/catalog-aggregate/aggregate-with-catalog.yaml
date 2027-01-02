@@ -1,0 +1,24 @@
+name: aggregate-with-catalog
+description: aggregate=true together with catalog is 400
+query: /api/catalog?aggregate=true&catalog=public
+catalogs:
+  - name: public
+    schema: v2
+    models:
+      - name: m
+        hf: org/m
+        defaultVariant: v
+        variants:
+          - id: v
+  - name: internal
+    schema: v2
+    models:
+      - name: n
+        hf: org/n
+        defaultVariant: v
+        variants:
+          - id: v
+expected:
+  status: 400
+  error: aggregate=true does not take a catalog
+  exact: true

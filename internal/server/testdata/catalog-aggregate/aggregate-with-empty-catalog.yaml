@@ -1,0 +1,16 @@
+name: aggregate-with-empty-catalog
+description: aggregate=true with an empty catalog parameter is 400
+query: "/api/catalog?aggregate=true&catalog="
+catalogs:
+  - name: only
+    schema: v2
+    models:
+      - name: m
+        hf: org/m
+        defaultVariant: v
+        variants:
+          - id: v
+expected:
+  status: 400
+  error: aggregate=true does not take a catalog
+  exact: true

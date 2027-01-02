@@ -1,0 +1,49 @@
+name: different-hf
+description: same model name with a different source.hf stays two models
+query: /api/catalog?aggregate=true
+catalogs:
+  - name: alpha
+    schema: v2
+    models:
+      - name: qwen
+        displayName: alpha qwen
+        hf: org/qwen-a
+        revision: a
+        defaultVariant: ta
+        variants:
+          - id: ta
+  - name: beta
+    schema: v2
+    models:
+      - name: qwen
+        displayName: beta qwen
+        hf: org/qwen-b
+        revision: b
+        defaultVariant: tb
+        variants:
+          - id: tb
+expected:
+  status: 200
+  shape: aggregate
+  catalogs:
+    - name: alpha
+      schema: v2
+    - name: beta
+      schema: v2
+  models:
+    - name: qwen
+      displayName: alpha qwen
+      hf: org/qwen-a
+      revision: a
+      defaultVariant: ta
+      variants:
+        - id: ta
+          catalog: alpha
+    - name: qwen
+      displayName: beta qwen
+      hf: org/qwen-b
+      revision: b
+      defaultVariant: tb
+      variants:
+        - id: tb
+          catalog: beta
